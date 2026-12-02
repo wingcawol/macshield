@@ -1,5 +1,9 @@
 # MacShield — macOS 네이티브 통합 보안 메뉴바 앱
 
+<p align="center">
+  <strong>한국어</strong> · <a href="README.en.md">English</a>
+</p>
+
 **MacShield**는 macOS(SwiftUI) 네이티브 상단 메뉴바 앱이자 보안 센터 대시보드로, **외부접속 감시·방화벽 차단**, **해킹·침투 및 백도어 진단**, **바이러스·악성코드 검사 및 격리**, **실시간 감시 및 데스크톱 알림**을 하나로 통합했습니다.
 
 ---
@@ -20,12 +24,12 @@
 
 ### 3. 바이러스·악성코드 검사 & 격리함 (`바이러스 & 격리함`)
 - **다층 탐지 엔진**:
-  - SHA-256 시그니처 매칭 (EICAR + `~/.macshield/threat_hashes.txt` 사용자 정의 IOC + **MalwareBazaar 실시간 악성 해시 피드**)
+  - SHA-256 시그니처 매칭 (EICAR + `~/.macshield/threat_hashes.txt` 사용자 정의 IOC + **실시간 악성 SHA-256 위협 피드**)
   - **위장 바이너리 & 내장 Mach-O 문자열 분석**: `.pdf`, `.jpg`, `.docx` 등 문서 확장자로 위장한 Mach-O 실행 파일, 이중 확장자(`.pdf.command` 등), 컴파일된 Mach-O 인포스틸러·채굴기·키로거 탐지
   - **YARA 룰 엔진 연동**: 기본 macOS YARA 룰셋(`~/.macshield/rules/macshield_macos.yar`) 자동 생성 및 앱 내 원클릭 YARA 설치·룰 폴더 열기 지원
   - **ClamAV 원클릭 설치 및 DB 업데이트**: 앱 내 버튼 하나로 Homebrew ClamAV 설치, `freshclam.conf` 자동 구성, 최신 바이러스 DB 업데이트 지원
 - **위협 인텔리전스 피드 자동 동기화** (`외부접속 & 방화벽`):
-  - **Feodo Tracker(Botnet C2)**, **Spamhaus DROP(CIDR 대역)**, **Emerging Threats**, **MalwareBazaar** 피드를 자동 동기화하여 실시간 외부 접속·파일 스캔에 반영하고, 원클릭으로 **macOS PF 커널 방화벽 일괄 차단** 적용 가능
+  - **Feodo Tracker(Botnet C2)**, **Spamhaus DROP(CIDR 대역)**, **Emerging Threats**, **IPsum(Level 3)**, **Malicious SHA-256 Blocklist** 피드를 자동 동기화하여 실시간 외부 접속·파일 스캔에 반영하고, 원클릭으로 **macOS PF 커널 방화벽 일괄 차단** 적용 가능
 - **로그인 시 자동 실행 (`설정`)**:
   - `~/Library/LaunchAgents/com.macshield.security.plist` 원클릭 등록/해제(`--background`로 부팅 시 상단 메뉴바에서 조용히 보호 시작)
 - **안전한 격리함 (`~/.macshield/quarantine/`)**: 악성 파일을 이동하고 권한을 `000`으로 잠금. 원본 복원 및 영구 삭제 지원
@@ -66,12 +70,12 @@ chmod +x scripts/build_app.sh scripts/install_app.sh
 ```
 설치 후 **응용 프로그램(Applications)** 폴더에서 더블 클릭하거나 **Spotlight(`⌘ + Space`)**에서 `MacShield`를 검색해 실행할 수 있습니다. 실행하면 대시보드 창이 바로 열리며, 창을 닫아도 상단 메뉴바의 방패 아이콘에서 실시간 보호가 계속 유지됩니다.
 
-### 2. 단위 테스트 실행
+### 3. 단위 테스트 실행
 ```bash
 ./scripts/run_tests.sh
 ```
 
-### 3. (선택) ClamAV 백신 엔진 추가 연동
+### 4. (선택) ClamAV 백신 엔진 터미널 수동 연동
 ```bash
 brew install clamav
 cp /opt/homebrew/etc/clamav/freshclam.conf.sample /opt/homebrew/etc/clamav/freshclam.conf
