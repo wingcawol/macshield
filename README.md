@@ -1,0 +1,87 @@
+# MacShield — macOS 네이티브 통합 보안 메뉴바 앱
+
+**MacShield**는 macOS(SwiftUI) 네이티브 상단 메뉴바 앱이자 보안 센터 대시보드로, **외부접속 감시·방화벽 차단**, **해킹·침투 및 백도어 진단**, **바이러스·악성코드 검사 및 격리**, **실시간 감시 및 데스크톱 알림**을 하나로 통합했습니다.
+
+---
+
+## 주요 기능
+
+### 1. 외부접속 감시 & 방화벽 차단 (`외부접속 & 방화벽`)
+- `lsof` 및 Darwin `proc_pidpath` 기반 실시간 TCP/UDP 외부 연결 및 수신 대기 포트 추적
+- 외부 통신 프로세스의 **코드 서명(`codesign`) 검증** 및 위험도 자동 분류 (미서명/변조 바이너리, `/tmp`·`Downloads`·숨김 경로 실행, 셸/스크립트 도구의 리버스 셸 의심 연결, 백도어 포트 등)
+- **macOS 커널 방화벽(PF)** 전용 앵커(`/etc/pf.anchors/com.macshield`)를 통한 원클릭 IP 양방향 차단 및 해제
+- macOS 응용 프로그램 방화벽(`socketfilterfw`) 및 스텔스 모드 원클릭 제어
+- 의심 프로세스 즉시 종료 및 신뢰 화이트리스트 관리
+
+### 2. 해킹·침투 탐지 & 시스템 보안 강화 (`해킹·침투 진단`)
+- **시스템 보안 posture 감사**: SIP, FileVault, Gatekeeper, macOS 방화벽, 스텔스 모드, 원격 로그인(SSH), 화면 공유(VNC), Apple XProtect 버전 점검 및 원클릭 강화 버튼 제공
+- **백도어·지속성(Persistence) 스캐너**: `~/Library/LaunchAgents`, `/Library/LaunchAgents`, `/Library/LaunchDaemons`, `crontab`, 셸 시작 스크립트(`.zshrc` 등)의 악성 등록 항목 검사 및 비활성화
+- **의심 프로세스 감시**: 리버스 셸(`/dev/tcp`, `nc -e`, `mkfifo`), 원격 파이프 실행(`curl | sh`), 암호화폐 채굴기(`xmrig`, `stratum+tcp`), 키체인 탈취 시도 실시간 탐지
+
+### 3. 바이러스·악성코드 검사 & 격리함 (`바이러스 & 격리함`)
+- **다층 탐지 엔진**:
+  - SHA-256 시그니처 매칭 (EICAR + `~/.macshield/threat_hashes.txt` 사용자 정의 IOC + **MalwareBazaar 실시간 악성 해시 피드**)
+  - **위장 바이너리 & 내장 Mach-O 문자열 분석**: `.pdf`, `.jpg`, `.docx` 등 문서 확장자로 위장한 Mach-O 실행 파일, 이중 확장자(`.pdf.command` 등), 컴파일된 Mach-O 인포스틸러·채굴기·키로거 탐지
+  - **YARA 룰 엔진 연동**: 기본 macOS YARA 룰셋(`~/.macshield/rules/macshield_macos.yar`) 자동 생성 및 앱 내 원클릭 YARA 설치·룰 폴더 열기 지원
+  - **ClamAV 원클릭 설치 및 DB 업데이트**: 앱 내 버튼 하나로 Homebrew ClamAV 설치, `freshclam.conf` 자동 구성, 최신 바이러스 DB 업데이트 지원
+- **위협 인텔리전스 피드 자동 동기화** (`외부접속 & 방화벽`):
+  - **Feodo Tracker(Botnet C2)**, **Spamhaus DROP(CIDR 대역)**, **Emerging Threats**, **MalwareBazaar** 피드를 자동 동기화하여 실시간 외부 접속·파일 스캔에 반영하고, 원클릭으로 **macOS PF 커널 방화벽 일괄 차단** 적용 가능
+- **로그인 시 자동 실행 (`설정`)**:
+  - `~/Library/LaunchAgents/com.macshield.security.plist` 원클릭 등록/해제(`--background`로 부팅 시 상단 메뉴바에서 조용히 보호 시작)
+- **안전한 격리함 (`~/.macshield/quarantine/`)**: 악성 파일을 이동하고 권한을 `000`으로 잠금. 원본 복원 및 영구 삭제 지원
+- **EICAR 탐지 자가 테스트**: 버튼 하나로 무해한 표준 EICAR 테스트 파일을 생성·탐지·격리하여 정상 작동 검증 가능
+
+### 4. 실시간 자동 감시 & 3가지 위협 대응 모드
+상단 메뉴바 팝오버와 대시보드에서 언제든 전환할 수 있습니다:
+1. **진단·알림 전용**: 시스템을 변경하지 않고 탐지·기록·알림과 권장 조치만 안내
+2. **확인 후 조치 (기본값)**: 탐지 즉시 macOS 알림 및 원클릭 [조치 실행 / 무시] 제공 (오탐 방지)
+3. **고위험 자동 대응**: 치명적(`Critical`) 악성코드·리버스 셸은 즉시 자동 격리/종료하고, 중·고위험 항목은 사용자 확인 요청
+
+---
+
+## 다운로드 및 설치 (다른 맥 포함)
+
+### 1. GitHub Releases에서 바로 설치 (가장 빠름)
+1. [최신 릴리즈 페이지](https://github.com/wingcawol/macshield/releases/latest)에서 **`MacShield-Installer.dmg`**를 다운로드합니다.
+2. DMG를 더블 클릭하고 **`MacShield.app`을 `Applications` 폴더로 드래그**합니다.
+3. 최초 1회 실행 시 macOS Gatekeeper 경고가 뜨면 아래 한 줄로 격리 속성을 해제하고 실행합니다:
+   ```bash
+   xattr -dr com.apple.quarantine /Applications/MacShield.app && open /Applications/MacShield.app
+   ```
+
+## 소스에서 직접 빌드 및 설치·실행 방법
+
+### 1. macOS 실행 앱(`.app`) 및 설치 이미지(`.dmg`) 빌드
+```bash
+chmod +x scripts/build_app.sh scripts/install_app.sh
+./scripts/build_app.sh
+```
+빌드가 완료되면 두 가지 파일이 생성됩니다:
+- `build/MacShield.app` — Finder에서 **더블 클릭**하여 바로 실행 가능한 네이티브 앱 (커스텀 방패 아이콘 포함)
+- `build/MacShield-Installer.dmg` — 더블 클릭 후 `MacShield.app`을 `Applications` 폴더로 드래그해 설치할 수 있는 macOS 설치 이미지
+
+### 2. 응용 프로그램(`/Applications`) 폴더에 바로 설치
+```bash
+./scripts/install_app.sh
+```
+설치 후 **응용 프로그램(Applications)** 폴더에서 더블 클릭하거나 **Spotlight(`⌘ + Space`)**에서 `MacShield`를 검색해 실행할 수 있습니다. 실행하면 대시보드 창이 바로 열리며, 창을 닫아도 상단 메뉴바의 방패 아이콘에서 실시간 보호가 계속 유지됩니다.
+
+### 2. 단위 테스트 실행
+```bash
+./scripts/run_tests.sh
+```
+
+### 3. (선택) ClamAV 백신 엔진 추가 연동
+```bash
+brew install clamav
+cp /opt/homebrew/etc/clamav/freshclam.conf.sample /opt/homebrew/etc/clamav/freshclam.conf
+sed -i '' 's/^Example/#Example/' /opt/homebrew/etc/clamav/freshclam.conf
+freshclam
+```
+설치 후 MacShield를 새로고침하면 자동으로 ClamAV 엔진이 연동됩니다.
+
+---
+
+## 권한 안내
+- 방화벽 켜기/끄기, PF IP 차단, SSH 끄기, 시스템 LaunchDaemon 비활성화 등 관리자 권한이 필요한 조치를 **사용자가 직접 클릭할 때만** macOS 표준 관리자 인증 창이 표시됩니다.
+- 전체 디스크(`~/Documents`, `~/Downloads` 등) 검사 시 macOS가 폴더 접근 권한을 요청하면 허용해 주세요.

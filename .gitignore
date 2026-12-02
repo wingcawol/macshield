@@ -1,0 +1,14 @@
+# Swift Package Manager & Build Artifacts
+.build/
+.swiftpm/
+build/
+DerivedData/
+
+# macOS & IDE files
+.DS_Store
+*.swp
+*.swo
+.vscode/
+.idea/
+*.xcuserdata
+*.xcworkspace/xcuserdata/
