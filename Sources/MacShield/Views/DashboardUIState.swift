@@ -47,6 +47,7 @@ final class DashboardUIState: ObservableObject {
 
     // NetworkFirewallView state
     @Published var connectionFilter: ConnectionFilter = .external
+    @Published var hideTrustedServices: Bool = false
     @Published var connectionSearchText: String = ""
     @Published var manualIPInput: String = ""
     @Published var manualReasonInput: String = "사용자 수동 차단"

@@ -35,6 +35,82 @@ public struct IPv4CIDR: Codable, Hashable, Sendable {
     }
 }
 
+public struct ThreatIntelMatch: Sendable, Equatable {
+    public let description: String
+    public let isHighConfidenceC2: Bool
+
+    public init(description: String, isHighConfidenceC2: Bool) {
+        self.description = description
+        self.isHighConfidenceC2 = isHighConfidenceC2
+    }
+}
+
+/// Identifies well-known first-party & major cloud IP ranges (Google, Apple, Cloudflare, GitHub/Fastly)
+/// to prevent false-positive intrusion alerts and accidental self-blocking of legitimate services.
+public enum TrustedServiceIPs {
+    public static let googleCoreCIDRs: [IPv4CIDR] = [
+        "142.250.0.0/15", "172.217.0.0/16", "216.58.192.0/19",
+        "64.233.160.0/19", "74.125.0.0/16", "209.85.128.0/17",
+        "108.177.0.0/17", "216.239.32.0/19", "172.253.0.0/16",
+        "8.8.8.8/32", "8.8.4.4/32"
+    ].compactMap(IPv4CIDR.init(cidrString:))
+
+    public static let googleCloudCIDRs: [IPv4CIDR] = [
+        "34.0.0.0/8", "35.184.0.0/13", "35.192.0.0/12",
+        "35.208.0.0/12", "35.224.0.0/12", "35.240.0.0/13"
+    ].compactMap(IPv4CIDR.init(cidrString:))
+
+    public static let appleCoreCIDRs: [IPv4CIDR] = [
+        "17.0.0.0/8"
+    ].compactMap(IPv4CIDR.init(cidrString:))
+
+    public static let cloudflareCIDRs: [IPv4CIDR] = [
+        "104.16.0.0/12", "172.64.0.0/13", "1.1.1.1/32", "1.0.0.1/32"
+    ].compactMap(IPv4CIDR.init(cidrString:))
+
+    public static let githubFastlyCIDRs: [IPv4CIDR] = [
+        "140.82.112.0/20", "185.199.108.0/22", "146.75.0.0/16", "151.101.0.0/16"
+    ].compactMap(IPv4CIDR.init(cidrString:))
+
+    /// Returns a human-readable service name if the IP belongs to a well-known trusted infrastructure.
+    public static func serviceName(for ip: String) -> String? {
+        let lower = ip.lowercased()
+        if lower.hasPrefix("2607:f8b0:") || lower.hasPrefix("2001:4860:") {
+            return "Google"
+        }
+        if lower.hasPrefix("2620:149:") || lower.hasPrefix("2a01:b740:") {
+            return "Apple"
+        }
+        guard let ipInt = IPv4CIDR.ipv4ToUInt32(ip) else { return nil }
+        if googleCoreCIDRs.contains(where: { $0.contains(ipInt) }) { return "Google" }
+        if appleCoreCIDRs.contains(where: { $0.contains(ipInt) }) { return "Apple" }
+        if googleCloudCIDRs.contains(where: { $0.contains(ipInt) }) { return "Google Cloud" }
+        if cloudflareCIDRs.contains(where: { $0.contains(ipInt) }) { return "Cloudflare" }
+        if githubFastlyCIDRs.contains(where: { $0.contains(ipInt) }) { return "GitHub/Fastly" }
+        return nil
+    }
+
+    /// True for first-party Google/Apple core & public DNS ranges that must NEVER be blocked or flagged as C2.
+    public static func isNeverBlockFirstParty(_ ip: String) -> Bool {
+        let lower = ip.lowercased()
+        if lower.hasPrefix("2607:f8b0:") || lower.hasPrefix("2001:4860:") || lower.hasPrefix("2620:149:") {
+            return true
+        }
+        if ip == "1.1.1.1" || ip == "1.0.0.1" { return true }
+        guard let ipInt = IPv4CIDR.ipv4ToUInt32(ip) else { return false }
+        return googleCoreCIDRs.contains(where: { $0.contains(ipInt) }) ||
+            appleCoreCIDRs.contains(where: { $0.contains(ipInt) })
+    }
+
+    /// True for shared public cloud/CDN ranges (GCP, Cloudflare, Fastly) where general reputation lists often have noisy IPs.
+    public static func isSharedCloudOrCDN(_ ip: String) -> Bool {
+        guard let ipInt = IPv4CIDR.ipv4ToUInt32(ip) else { return false }
+        return googleCloudCIDRs.contains(where: { $0.contains(ipInt) }) ||
+            cloudflareCIDRs.contains(where: { $0.contains(ipInt) }) ||
+            githubFastlyCIDRs.contains(where: { $0.contains(ipInt) })
+    }
+}
+
 public struct ThreatIntelSnapshot: Codable, Sendable {
     public var updatedAt: Date
     public var maliciousIPs: Set<String>
@@ -59,16 +135,29 @@ public struct ThreatIntelSnapshot: Codable, Sendable {
         self.activeFeeds = activeFeeds
     }
 
-    public func matchIP(_ ip: String) -> String? {
+    public func matchIPDetailed(_ ip: String) -> ThreatIntelMatch? {
+        // Never flag first-party Google/Apple core services as malicious C2
+        if TrustedServiceIPs.isNeverBlockFirstParty(ip) {
+            return nil
+        }
         if maliciousIPs.contains(ip) {
-            return ipSources[ip] ?? "알려진 악성 C2/봇넷 IP"
+            let source = ipSources[ip] ?? "알려진 악성 C2/봇넷 IP"
+            let highConfidence = source.localizedCaseInsensitiveContains("Feodo")
+            return ThreatIntelMatch(description: source, isHighConfidenceC2: highConfidence)
         }
         if let ipInt = IPv4CIDR.ipv4ToUInt32(ip) {
             for block in cidrBlocks where block.contains(ipInt) {
-                return "Spamhaus DROP 악성 대역 (\(block.raw))"
+                return ThreatIntelMatch(
+                    description: "Spamhaus DROP 악성 대역 (\(block.raw))",
+                    isHighConfidenceC2: true
+                )
             }
         }
         return nil
+    }
+
+    public func matchIP(_ ip: String) -> String? {
+        matchIPDetailed(ip)?.description
     }
 
     public func matchSHA256(_ hash: String) -> Bool {
@@ -154,6 +243,10 @@ public final class ThreatIntelService: @unchecked Sendable {
         currentSnapshot().matchIP(ip)
     }
 
+    public func matchIPDetailed(_ ip: String) -> ThreatIntelMatch? {
+        currentSnapshot().matchIPDetailed(ip)
+    }
+
     public func matchSHA256(_ sha256: String) -> Bool {
         currentSnapshot().matchSHA256(sha256)
     }
@@ -196,7 +289,7 @@ public final class ThreatIntelService: @unchecked Sendable {
                     switch feed.kind {
                     case .ipList:
                         let parsed = Self.parseIPList(text)
-                        for ip in parsed {
+                        for ip in parsed where !TrustedServiceIPs.isNeverBlockFirstParty(ip) {
                             ips.insert(ip)
                             if ipSources[ip] == nil {
                                 ipSources[ip] = "\(feed.name) 악성 IP"
@@ -275,10 +368,14 @@ public final class ThreatIntelService: @unchecked Sendable {
         return result
     }
 
-    /// Exports top malicious C2 IPs + Spamhaus DROP ranges as a PF blocklist file and applies via macOS PF.
+    /// Exports high-confidence malicious C2 IPs + Spamhaus DROP ranges as a PF blocklist file
+    /// (excluding first-party Google/Apple and shared cloud ranges to prevent self-blocking).
     public func applyThreatIntelToPF(maxIPs: Int = 500) async -> (Bool, String) {
         let snap = currentSnapshot()
-        var entries: [String] = Array(snap.maliciousIPs.prefix(maxIPs))
+        let safeBlockIPs = snap.maliciousIPs.filter { ip in
+            !TrustedServiceIPs.isNeverBlockFirstParty(ip) && !TrustedServiceIPs.isSharedCloudOrCDN(ip)
+        }
+        var entries: [String] = Array(safeBlockIPs.prefix(maxIPs))
         entries.append(contentsOf: snap.cidrBlocks.prefix(300).map(\.raw))
         guard !entries.isEmpty else {
             return (false, "적용할 위협 인텔리전스 IP가 없습니다. 먼저 피드를 동기화하세요.")

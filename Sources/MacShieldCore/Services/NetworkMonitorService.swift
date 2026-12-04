@@ -61,7 +61,7 @@ public final class NetworkMonitorService: Sendable {
                 signInfo = (.unknown, "")
             }
 
-            let threatIntelHit = isExternal ? threatIntel?.matchIP(row.remoteAddress) : nil
+            let threatIntelMatch = isExternal ? threatIntel?.matchIPDetailed(row.remoteAddress) : nil
 
             let (risk, reasons) = Self.assessRisk(
                 processName: row.processName,
@@ -77,7 +77,8 @@ public final class NetworkMonitorService: Sendable {
                 signingAuthority: signInfo.1,
                 trustedProcesses: trustedProcesses,
                 trustedIPs: trustedIPs,
-                threatIntelHit: threatIntelHit
+                threatIntelHit: threatIntelMatch?.description,
+                threatIntelHighConfidence: threatIntelMatch?.isHighConfidenceC2 ?? true
             )
 
             connections.append(NetworkConnection(
@@ -244,6 +245,10 @@ public final class NetworkMonitorService: Sendable {
         return wellKnownTrustedVendors.contains { authority.localizedCaseInsensitiveContains($0) }
     }
 
+    public static let standardWebAndMailPorts: Set<String> = [
+        "80", "443", "587", "993", "5228", "53"
+    ]
+
     public static func assessRisk(
         processName: String,
         processPath: String,
@@ -258,7 +263,8 @@ public final class NetworkMonitorService: Sendable {
         signingAuthority: String = "",
         trustedProcesses: Set<String> = [],
         trustedIPs: Set<String> = [],
-        threatIntelHit: String? = nil
+        threatIntelHit: String? = nil,
+        threatIntelHighConfidence: Bool = true
     ) -> (ThreatSeverity, [String]) {
         if trustedProcesses.contains(processName) || (!remoteAddress.isEmpty && trustedIPs.contains(remoteAddress)) {
             return (.info, ["사용자 신뢰 목록에 등록됨"])
@@ -279,10 +285,24 @@ public final class NetworkMonitorService: Sendable {
         let isVerifiedSigned = codeSignStatus.isTrusted // .appleSigned || .developerSigned (verified by codesign)
         let isMajorVendor = codeSignStatus == .appleSigned || isRecognizedVendor(signingAuthority)
         let isShellBinary = Self.shellAndScriptingBinaries.contains(lowerName)
+        let serviceLabel = isExternal ? TrustedServiceIPs.serviceName(for: remoteAddress) : nil
+        let isFirstPartyGoogleOrApple = isExternal && TrustedServiceIPs.isNeverBlockFirstParty(remoteAddress)
+        let isSharedCloud = isExternal && TrustedServiceIPs.isSharedCloudOrCDN(remoteAddress)
+        let isStandardPort = Self.standardWebAndMailPorts.contains(remotePort)
 
-        // 1. Threat Intelligence C2 / Spamhaus DROP match is ALWAYS critical regardless of code signature
-        if let threatIntelHit {
-            elevate(.critical, reason: "위협 인텔리전스 블랙리스트 일치: \(threatIntelHit)")
+        // 1. Threat Intelligence C2 / Spamhaus DROP match
+        if let threatIntelHit, !isFirstPartyGoogleOrApple {
+            if threatIntelHighConfidence {
+                // High-confidence Botnet C2 (Feodo) or Spamhaus DROP hijacked netblock -> ALWAYS critical
+                elevate(.critical, reason: "위협 인텔리전스 블랙리스트 일치: \(threatIntelHit)")
+            } else if isSharedCloud && isVerifiedSigned && isStandardPort {
+                // Noisy shared-cloud IP (e.g. GCP 34/35.x or Cloudflare) accessed over HTTPS by a verified signed app
+                reasons.append("공용 클라우드(\(serviceLabel ?? "Cloud")) HTTPS 통신 — 신뢰 서명 앱 확인됨")
+            } else if isVerifiedSigned && isStandardPort {
+                elevate(.medium, reason: "외부 평판 피드 참조 IP (\(threatIntelHit)) — 서명 앱의 HTTPS 통신")
+            } else {
+                elevate(.critical, reason: "위협 인텔리전스 블랙리스트 일치: \(threatIntelHit)")
+            }
         }
 
         if isExternal {
@@ -290,13 +310,19 @@ public final class NetworkMonitorService: Sendable {
             if codeSignStatus == .invalid {
                 elevate(.critical, reason: "코드 서명이 손상되거나 변조된 프로세스의 외부 접속")
             } else if codeSignStatus == .unsigned {
-                elevate(.high, reason: "코드 서명이 없는 바이너리의 외부 통신")
+                if isFirstPartyGoogleOrApple && isStandardPort && !isShellBinary {
+                    elevate(.low, reason: "\(serviceLabel ?? "공식") 서비스 연결 (미서명 바이너리)")
+                } else {
+                    elevate(.high, reason: "코드 서명이 없는 바이너리의 외부 통신")
+                }
             }
 
             // 3. Shell / scripting reverse-shell detection (checked even if Apple-signed like /bin/bash!)
             if isShellBinary {
                 if Self.suspiciousPorts.contains(remotePort) {
                     elevate(.critical, reason: "셸/스크립트 도구(\(processName))가 의심 포트(\(remotePort))로 외부 연결 (리버스 셸 의심)")
+                } else if isFirstPartyGoogleOrApple && isStandardPort {
+                    elevate(.low, reason: "셸 도구의 \(serviceLabel ?? "공식") HTTPS 통신")
                 } else {
                     elevate(.high, reason: "셸/네트워크 도구(\(processName))의 직접 외부 연결")
                 }
@@ -306,30 +332,40 @@ public final class NetworkMonitorService: Sendable {
             if Self.riskyTempPrefixes.contains(where: { lowerPath.hasPrefix($0.lowercased()) }) ||
                 lowerPath.contains("/downloads/") {
                 if isVerifiedSigned {
-                    // Signed app/installer running from Downloads is low risk, not high
                     elevate(.low, reason: "임시/다운로드 경로 실행 (유효 서명 확인: \(signingAuthority.isEmpty ? codeSignStatus.rawValue : signingAuthority))")
                 } else {
                     elevate(.high, reason: "임시 또는 다운로드 폴더에서 실행된 미검증 프로세스의 외부 연결")
                 }
             }
 
-            // 5. Hidden dot-directory execution (e.g. ~/.gemini, ~/.vscode, ~/.cursor)
-            // Exclude validly signed Apple/Developer binaries from high-risk false positives!
+            // 5. Hidden dot-directory execution (e.g. ~/.gemini, ~/.rustup, ~/.vscode, ~/.cursor)
             let isKnownDevToolDotPath = lowerPath.contains("/.pyenv/") ||
                 lowerPath.contains("/.nvm/") ||
                 lowerPath.contains("/.cargo/") ||
+                lowerPath.contains("/.rustup/") ||
                 lowerPath.contains("/.local/") ||
                 lowerPath.contains("/.vscode/") ||
                 lowerPath.contains("/.cursor/") ||
                 lowerPath.contains("/.gemini/") ||
-                lowerPath.contains("/.antigravity/")
+                lowerPath.contains("/.antigravity/") ||
+                lowerPath.contains("/.asdf/") ||
+                lowerPath.contains("/.mise/") ||
+                lowerPath.contains("/.rbenv/") ||
+                lowerPath.contains("/.sdkman/") ||
+                lowerPath.contains("/.bun/") ||
+                lowerPath.contains("/.volta/") ||
+                lowerPath.contains("/.deno/") ||
+                lowerPath.contains("/.fnm/") ||
+                lowerPath.contains("/.ghcup/") ||
+                lowerPath.contains("/.conda/")
 
             if lowerPath.contains("/.") && !isKnownDevToolDotPath {
                 if isVerifiedSigned {
-                    // Verified Developer ID / Apple binary in a dot-folder -> info only, never high risk
                     if reasons.isEmpty {
                         reasons.append("유효한 개발자 서명 확인됨 (\(signingAuthority.isEmpty ? codeSignStatus.rawValue : signingAuthority))")
                     }
+                } else if isFirstPartyGoogleOrApple && isStandardPort {
+                    elevate(.low, reason: "숨김 경로 실행 (\(serviceLabel ?? "공식") 공식 서버 통신)")
                 } else {
                     elevate(.high, reason: "숨김 경로에서 실행된 미검증 프로세스의 외부 연결")
                 }
@@ -344,6 +380,11 @@ public final class NetworkMonitorService: Sendable {
                 } else {
                     elevate(.high, reason: "원격 제어/백도어에 자주 악용되는 포트(\(remotePort))로 연결")
                 }
+            }
+
+            // Add helpful safe-service label when no risk was found
+            if severity == .info, let serviceLabel, reasons.isEmpty {
+                reasons.append("\(serviceLabel) 공식 서비스 연결")
             }
         }
 

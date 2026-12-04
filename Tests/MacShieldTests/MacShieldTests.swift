@@ -340,13 +340,13 @@ struct MacShieldTests {
         )
         #expect(googleRisk == .info)
 
-        // Unsigned binary in hidden dot-folder -> STILL .high!
+        // Unsigned binary in hidden dot-folder connecting to unknown external IP -> STILL .high!
         let (unsignedRisk, _) = NetworkMonitorService.assessRisk(
             processName: "evil",
             processPath: "/Users/minsu/.secret_dir/evil",
             localAddress: "192.168.0.10",
             localPort: "54321",
-            remoteAddress: "172.217.112.4",
+            remoteAddress: "203.0.113.99",
             remotePort: "443",
             state: "ESTABLISHED",
             isExternal: true,
@@ -481,5 +481,75 @@ struct MacShieldTests {
         #expect(!dummyProc.isRunning)
         #expect(coordinator.alerts.first?.isResolved == true)
         #expect(coordinator.alerts.first?.actionTaken?.contains("자동 대응 완료") == true)
+    }
+
+    @Test("Google·Google Cloud·Apple 공식 IP 오탐 차단, macOS 27 서명 분류 및 ~/.rustup 개발도구 허용")
+    func testGoogleCloudAndDevToolFalsePositiveExclusion() {
+        // 1. macOS 27.2 "macOS Software Signing" -> .appleSigned
+        let macOS27Sign = """
+        Authority=macOS Software Signing
+        Authority=Apple Code Signing Certification Authority
+        Authority=Apple Root CA
+        """
+        let (appleStatus, _) = CodeSignVerifier.classifySignature(codesignOutput: macOS27Sign)
+        #expect(appleStatus == .appleSigned)
+
+        // 2. TrustedServiceIPs recognition
+        #expect(TrustedServiceIPs.serviceName(for: "142.251.8.108") == "Google")
+        #expect(TrustedServiceIPs.serviceName(for: "172.217.119.4") == "Google")
+        #expect(TrustedServiceIPs.serviceName(for: "35.190.80.1") == "Google Cloud")
+        #expect(TrustedServiceIPs.serviceName(for: "17.253.144.10") == "Apple")
+        #expect(TrustedServiceIPs.serviceName(for: "146.75.50.137") == "GitHub/Fastly")
+        #expect(TrustedServiceIPs.isNeverBlockFirstParty("142.251.8.108"))
+        #expect(TrustedServiceIPs.isNeverBlockFirstParty("17.253.144.10"))
+
+        // 3. First-party Google IP is never returned as Threat Intel C2
+        let snap = ThreatIntelSnapshot(
+            maliciousIPs: ["142.251.8.108", "35.210.123.92"],
+            ipSources: [
+                "142.251.8.108": "Emerging Threats Compromised IPs 악성 IP",
+                "35.210.123.92": "Emerging Threats Compromised IPs 악성 IP"
+            ],
+            cidrBlocks: [],
+            maliciousSHA256: [],
+            activeFeeds: ["Emerging Threats Compromised IPs"]
+        )
+        #expect(snap.matchIPDetailed("142.251.8.108") == nil)
+
+        // 4. Shared Google Cloud IP in noisy Emerging Threats accessed over HTTPS by verified app -> .info (NOT critical!)
+        let gcpMatch = snap.matchIPDetailed("35.210.123.92")
+        #expect(gcpMatch?.isHighConfidenceC2 == false)
+        let (gcpRisk, _) = NetworkMonitorService.assessRisk(
+            processName: "Codex",
+            processPath: "/Applications/ChatGPT.app/Contents/MacOS/Codex",
+            localAddress: "192.168.0.10",
+            localPort: "55000",
+            remoteAddress: "35.210.123.92",
+            remotePort: "443",
+            state: "ESTABLISHED",
+            isExternal: true,
+            isListening: false,
+            codeSignStatus: .developerSigned,
+            signingAuthority: "Developer ID Application: OpenAI OpCo, LLC",
+            threatIntelHit: gcpMatch?.description,
+            threatIntelHighConfidence: gcpMatch?.isHighConfidenceC2 ?? true
+        )
+        #expect(gcpRisk == .info)
+
+        // 5. cargo under ~/.rustup/ connecting to Fastly/crates.io over HTTPS -> .info (NOT high!)
+        let (cargoRisk, _) = NetworkMonitorService.assessRisk(
+            processName: "cargo",
+            processPath: "/Users/minsu/.rustup/toolchains/stable-aarch64-apple-darwin/bin/cargo",
+            localAddress: "192.168.0.10",
+            localPort: "55100",
+            remoteAddress: "146.75.50.137",
+            remotePort: "443",
+            state: "ESTABLISHED",
+            isExternal: true,
+            isListening: false,
+            codeSignStatus: .adHocSigned,
+            signingAuthority: "Ad-Hoc 서명"
+        )
+        #expect(cargoRisk == .info)
     }
 }

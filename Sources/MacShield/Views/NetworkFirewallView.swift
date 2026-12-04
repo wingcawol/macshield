@@ -16,6 +16,9 @@ struct NetworkFirewallView: View {
             }
 
             guard matchesFilter else { return false }
+            if uiState.hideTrustedServices && conn.riskLevel == .info && TrustedServiceIPs.serviceName(for: conn.remoteAddress) != nil {
+                return false
+            }
             guard !uiState.connectionSearchText.isEmpty else { return true }
             let q = uiState.connectionSearchText.lowercased()
             return conn.processName.lowercased().contains(q) ||
@@ -209,6 +212,10 @@ struct NetworkFirewallView: View {
                         .pickerStyle(.segmented)
                         .frame(maxWidth: 380)
 
+                        Toggle("공식 서비스(Google·Apple) 숨기기", isOn: $uiState.hideTrustedServices)
+                            .toggleStyle(.switch)
+                            .controlSize(.small)
+
                         Spacer()
 
                         TextField("프로세스, IP, 포트 검색...", text: $uiState.connectionSearchText)
@@ -260,6 +267,15 @@ struct NetworkFirewallView: View {
                             .padding(.vertical, 1)
                             .background(conn.codeSignStatus.color.opacity(0.14), in: Capsule())
                             .foregroundStyle(conn.codeSignStatus.color)
+                    }
+
+                    if conn.isExternal, let service = TrustedServiceIPs.serviceName(for: conn.remoteAddress) {
+                        Text(service)
+                            .font(.caption2.weight(.semibold))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1)
+                            .background(Color.green.opacity(0.15), in: Capsule())
+                            .foregroundStyle(.green)
                     }
                 }
 

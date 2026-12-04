@@ -174,6 +174,7 @@ public actor CodeSignVerifier {
         // Distinguish first-party Apple binaries from third-party Developer ID binaries
         // (both chain up to "Apple Root CA", so we inspect the leaf/primary authority!).
         if primaryAuthority == "Software Signing" ||
+            primaryAuthority == "macOS Software Signing" ||
             primaryAuthority.hasPrefix("Apple Code Signing") ||
             primaryAuthority.hasPrefix("Apple Mac OS Application Signing") ||
             primaryAuthority.hasPrefix("Apple Software") {
