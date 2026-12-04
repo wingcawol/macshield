@@ -24,7 +24,7 @@ jobs:
 
       - name: Run unit tests
         run: |
-          chmod +x scripts/run_tests.sh scripts/build_app.sh scripts/install_app.sh scripts/generate_icon.swift
+          chmod +x scripts/run_tests.sh scripts/build_app.sh scripts/install_app.sh scripts/generate_icon.swift scripts/generate_dmg_bg.swift
           ./scripts/run_tests.sh
 
       - name: Build MacShield.app and DMG installer
