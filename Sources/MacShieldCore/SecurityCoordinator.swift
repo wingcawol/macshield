@@ -955,7 +955,8 @@ public final class SecurityCoordinator: ObservableObject {
             md += "- 특이 위험 연결 없음\n"
         } else {
             for c in riskyConns {
-                md += "- [\(c.riskLevel.displayName)] \(c.processName) (PID \(c.pid)) -> \(c.remoteEndpoint): \(c.riskReasons.joined(separator: ", "))\n"
+                let signInfo = c.signingAuthority.isEmpty ? c.codeSignStatus.rawValue : "\(c.codeSignStatus.rawValue) / \(c.signingAuthority)"
+                md += "- [\(c.riskLevel.displayName)] \(c.processName) (PID \(c.pid), \(signInfo)) -> \(c.remoteEndpoint) | 경로: \(c.processPath) | 사유: \(c.riskReasons.joined(separator: ", "))\n"
             }
         }
 

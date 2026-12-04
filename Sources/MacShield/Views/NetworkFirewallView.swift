@@ -334,6 +334,26 @@ struct NetworkFirewallView: View {
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
+
+                    Button("오탐 제보") {
+                        let signDetail = conn.signingAuthority.isEmpty
+                            ? conn.codeSignStatus.rawValue
+                            : "\(conn.codeSignStatus.rawValue) (\(conn.signingAuthority))"
+                        let focused = """
+                        - **프로세스**: `\(conn.processName)` (PID \(conn.pid))
+                        - **실행 경로**: `\(conn.processPath)`
+                        - **코드 서명**: `\(signDetail)`
+                        - **연결**: `\(conn.localAddress):\(conn.localPort) -> \(conn.remoteEndpoint)` [\(conn.state)]
+                        - **위험도 / 사유**: [\(conn.riskLevel.displayName)] \(conn.riskReasons.joined(separator: ", "))
+                        """
+                        uiState.openReportSheet(
+                            kind: .falsePositive,
+                            subject: "\(conn.processName) 외부접속/포트 탐지 (\(conn.riskLevel.displayName))",
+                            focusedSummary: focused
+                        )
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
                 }
             }
         }

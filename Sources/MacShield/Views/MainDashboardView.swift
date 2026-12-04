@@ -47,7 +47,7 @@ struct MainDashboardView: View {
                 Group {
                     switch uiState.selectedSection {
                     case .overview:
-                        OverviewView(coordinator: coordinator, selectedSection: $uiState.selectedSection)
+                        OverviewView(coordinator: coordinator, uiState: uiState)
                     case .network:
                         NetworkFirewallView(coordinator: coordinator, uiState: uiState)
                     case .intrusion:
@@ -91,8 +91,17 @@ struct MainDashboardView: View {
             }
             .animation(.easeInOut(duration: 0.2), value: coordinator.statusBannerMessage)
         }
+        .sheet(isPresented: $uiState.isShowingReportSheet) {
+            ReportSubmissionSheet(coordinator: coordinator, uiState: uiState)
+        }
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
+                Button {
+                    uiState.openReportSheet(kind: .falsePositive)
+                } label: {
+                    Label("오탐·문제 제보", systemImage: "paperplane")
+                }
+
                 Button {
                     Task { await coordinator.refreshAll() }
                 } label: {
@@ -139,7 +148,7 @@ struct MainDashboardView: View {
 
 struct OverviewView: View {
     @ObservedObject var coordinator: SecurityCoordinator
-    @Binding var selectedSection: DashboardSection
+    @ObservedObject var uiState: DashboardUIState
 
     var body: some View {
         ScrollView {
@@ -218,7 +227,7 @@ struct OverviewView: View {
 
                         HStack(spacing: 10) {
                             Button {
-                                selectedSection = .malware
+                                uiState.selectedSection = .malware
                                 coordinator.startQuickScan()
                             } label: {
                                 Label("빠른 바이러스 검사", systemImage: "magnifyingglass")
@@ -234,9 +243,16 @@ struct OverviewView: View {
                             .buttonStyle(.bordered)
 
                             Button {
-                                selectedSection = .network
+                                uiState.selectedSection = .network
                             } label: {
                                 Label("외부 접속 보기", systemImage: "network")
+                            }
+                            .buttonStyle(.bordered)
+
+                            Button {
+                                uiState.openReportSheet(kind: .falsePositive)
+                            } label: {
+                                Label("오탐·위협 제보", systemImage: "paperplane")
                             }
                             .buttonStyle(.bordered)
                         }

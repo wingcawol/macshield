@@ -640,4 +640,56 @@ struct MacShieldTests {
         )
         #expect(exposedRisk == .critical)
     }
+
+    @Test("리포트 제보 개인정보 자동 마스킹 및 GitHub Issues URL 생성 검증")
+    func testReportSanitizationAndGitHubIssueURL() {
+        let rawReport = """
+        사용자 minsu 의 맥(Minsu-MacBook-Pro)에서 실행됨
+        경로: /Users/minsu/Documents/secret_project/tool
+        내부 연결: 192.168.219.119:55123 -> 203.0.113.42:443
+        사설망: 10.0.1.55 -> 127.0.0.1:49758
+        """
+
+        let masked = ReportSubmissionService.sanitize(rawReport, username: "minsu", hostname: "Minsu-MacBook-Pro")
+        #expect(!masked.contains("/Users/minsu"))
+        #expect(masked.contains("/Users/<redacted>/Documents/secret_project/tool"))
+        #expect(!masked.contains("Minsu-MacBook-Pro"))
+        #expect(masked.contains("<mac-host>"))
+        #expect(!masked.contains("192.168.219.119"))
+        #expect(!masked.contains("10.0.1.55"))
+        #expect(masked.contains("<lan-ip>"))
+        // Loopback & external public IP must be preserved for triage!
+        #expect(masked.contains("127.0.0.1:49758"))
+        #expect(masked.contains("203.0.113.42:443"))
+
+        let body = ReportSubmissionService.buildIssueBody(
+            kind: .falsePositive,
+            userNote: "Python 개발 서버가 잘못 잡혔어요",
+            focusedSummary: "- 프로세스: Python",
+            diagnosticReport: rawReport,
+            appVersion: "1.2.0",
+            maskPII: true
+        )
+        #expect(!body.contains("/Users/minsu"))
+        #expect(body.contains("Python 개발 서버가 잘못 잡혔어요"))
+
+        let prepared = ReportSubmissionService.buildGitHubIssueURL(
+            kind: .falsePositive,
+            subject: "Python 로컬 포트 오탐",
+            fullBody: body
+        )
+        #expect(prepared.title == "[오탐 제보] Python 로컬 포트 오탐")
+        #expect(prepared.issueURL.absoluteString.hasPrefix("https://github.com/wingcawol/macshield/issues/new?"))
+        #expect(prepared.issueURL.absoluteString.contains("false-positive"))
+        #expect(!prepared.wasTruncatedForURL)
+
+        // Long body truncation guard
+        let hugeBody = String(repeating: "A", count: ReportSubmissionService.maxURLBodyCharacters + 500)
+        let truncated = ReportSubmissionService.buildGitHubIssueURL(
+            kind: .realThreatCheck,
+            subject: "대용량 리포트",
+            fullBody: hugeBody
+        )
+        #expect(truncated.wasTruncatedForURL)
+    }
 }

@@ -63,4 +63,25 @@ final class DashboardUIState: ObservableObject {
     // SettingsView state
     @Published var newTrustedProcess: String = ""
     @Published var newTrustedIP: String = ""
+
+    // ReportSubmissionSheet state
+    @Published var isShowingReportSheet: Bool = false
+    @Published var reportKind: ReportKind = .falsePositive
+    @Published var reportSubject: String = ""
+    @Published var reportFocusedSummary: String? = nil
+    @Published var reportUserNote: String = ""
+    @Published var reportMaskPII: Bool = true
+
+    func openReportSheet(
+        kind: ReportKind = .falsePositive,
+        subject: String = "",
+        focusedSummary: String? = nil
+    ) {
+        self.reportKind = kind
+        self.reportSubject = subject
+        self.reportFocusedSummary = focusedSummary
+        self.reportUserNote = ""
+        self.reportMaskPII = true
+        self.isShowingReportSheet = true
+    }
 }

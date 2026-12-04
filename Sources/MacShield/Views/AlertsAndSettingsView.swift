@@ -38,9 +38,16 @@ struct AlertsLogView: View {
                         Spacer()
 
                         Button {
+                            uiState.openReportSheet(kind: .falsePositive)
+                        } label: {
+                            Label("GitHub 오탐·위협 제보", systemImage: "paperplane.fill")
+                        }
+                        .buttonStyle(.borderedProminent)
+
+                        Button {
                             exportReport()
                         } label: {
-                            Label("리포트 내보내기", systemImage: "square.and.arrow.up")
+                            Label("리포트 저장", systemImage: "square.and.arrow.up")
                         }
                         .buttonStyle(.bordered)
 
@@ -108,8 +115,8 @@ struct AlertsLogView: View {
                                         }
                                     }
 
-                                    if !alert.isResolved {
-                                        VStack(spacing: 6) {
+                                    VStack(spacing: 6) {
+                                        if !alert.isResolved {
                                             if alert.pendingAction != .none {
                                                 Button("조치 실행") {
                                                     Task { await coordinator.executePendingAction(for: alert) }
@@ -124,6 +131,21 @@ struct AlertsLogView: View {
                                             .buttonStyle(.bordered)
                                             .controlSize(.small)
                                         }
+                                        Button("오탐·확인 제보") {
+                                            let focused = """
+                                            - **알림 제목**: \(alert.title)
+                                            - **심각도 / 카테고리**: \(alert.severity.displayName) / \(alert.category.rawValue) (발생 \(alert.occurrenceCount)회)
+                                            - **상세 내용**: \(alert.details)
+                                            - **조치 상태**: \(alert.actionTaken ?? "미조치")
+                                            """
+                                            uiState.openReportSheet(
+                                                kind: .falsePositive,
+                                                subject: alert.title,
+                                                focusedSummary: focused
+                                            )
+                                        }
+                                        .buttonStyle(.bordered)
+                                        .controlSize(.small)
                                     }
                                 }
                                 .padding(12)
