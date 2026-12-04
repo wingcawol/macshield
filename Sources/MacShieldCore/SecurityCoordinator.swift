@@ -272,14 +272,15 @@ public final class SecurityCoordinator: ObservableObject {
         self.lastRefreshTime = Date()
 
         if triggerRealtimeAlerts {
-            // Group risky connections by PID (or by Threat Intel C2 IP) so one process opening many sockets
-            // emits at most ONE deduplicated alert instead of spamming multiple rows.
+            // Group risky connections by binary path + processName (or Threat Intel C2 IP) so short-lived
+            // respawning processes (e.g. Python/CLI tools getting new PIDs) coalesce into ONE alert instead of stacking.
             var groupedByKey: [String: [NetworkConnection]] = [:]
             for conn in scanned where conn.riskLevel >= .high {
                 let isIntelHit = conn.riskReasons.contains { $0.contains("위협 인텔리전스") }
+                let binaryIdentity = conn.processPath.isEmpty ? conn.processName : conn.processPath
                 let key = isIntelHit
-                    ? "net-intel-\(conn.pid)-\(conn.remoteAddress)"
-                    : "net-pid-\(conn.pid)-\(conn.processName)"
+                    ? "net-intel-\(conn.processName)-\(conn.remoteAddress)"
+                    : "net-bin-\(binaryIdentity)"
                 groupedByKey[key, default: []].append(conn)
             }
 

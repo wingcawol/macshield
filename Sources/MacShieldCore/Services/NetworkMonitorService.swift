@@ -389,9 +389,17 @@ public final class NetworkMonitorService: Sendable {
         }
 
         if isListening {
+            let isLoopback = localAddress == "127.0.0.1" || localAddress == "::1" || localAddress.lowercased() == "localhost"
             let exposedAll = localAddress == "*" || localAddress == "0.0.0.0" || localAddress == "::"
-            if codeSignStatus == .invalid {
-                elevate(.critical, reason: "서명 변조 바이너리가 포트(\(localPort))를 수신 대기 중")
+
+            if isLoopback {
+                // Loopback-only (127.0.0.1 / ::1) listening ports cannot be reached from external networks.
+                // Never raise external intrusion / critical alerts for local-only IPC sockets.
+                if reasons.isEmpty {
+                    reasons.append("로컬호스트(\(localAddress)) 전용 내부 수신 포트")
+                }
+            } else if codeSignStatus == .invalid {
+                elevate(.critical, reason: "서명 변조 바이너리가 외부 노출 포트(\(localPort))를 수신 대기 중")
             } else if exposedAll && Self.sensitiveListenPorts.contains(localPort) {
                 elevate(.medium, reason: "모든 네트워크 인터페이스에 민감 포트(\(localPort)) 개방")
             } else if exposedAll && codeSignStatus == .unsigned && !lowerPath.isEmpty {

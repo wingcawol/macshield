@@ -597,4 +597,47 @@ struct MacShieldTests {
         let parsed = AutoUpdateService.parseExpectedSHA256(from: checksumFileText)
         #expect(parsed == computed)
     }
+
+    @Test("Python 번들 리소스 불일치 오탐 구분 및 127.0.0.1 로컬호스트 수신 포트 제외")
+    func testPythonResourceDriftAndLoopbackListenExclusion() {
+        // 1. Python.framework pip/__pycache__ sealed resource drift != binary code tampering
+        let pythonResourceErr = "/Library/Frameworks/Python.framework/Versions/3.12/Resources/Python.app: a sealed resource is missing or invalid\nfile added: .../site-packages/foo.py"
+        #expect(CodeSignVerifier.isResourceOnlyVerificationError(pythonResourceErr))
+
+        // Real executable tampering MUST still return false (flagged as .invalid!)
+        let tamperedErr = "/tmp/fakebin: invalid signature (code or signature have been modified)"
+        #expect(!CodeSignVerifier.isResourceOnlyVerificationError(tamperedErr))
+
+        // 2. Loopback-only (127.0.0.1 / ::1) listening port is NOT external intrusion
+        let (loopbackRisk, _) = NetworkMonitorService.assessRisk(
+            processName: "Python",
+            processPath: "/Library/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python",
+            localAddress: "127.0.0.1",
+            localPort: "49758",
+            remoteAddress: "",
+            remotePort: "",
+            state: "LISTEN",
+            isExternal: false,
+            isListening: true,
+            codeSignStatus: .invalid,
+            signingAuthority: ""
+        )
+        #expect(loopbackRisk == .info)
+
+        // 3. Externally exposed (*) listening port with invalid signature MUST STILL be .critical!
+        let (exposedRisk, _) = NetworkMonitorService.assessRisk(
+            processName: "backdoor",
+            processPath: "/tmp/backdoor",
+            localAddress: "*",
+            localPort: "49758",
+            remoteAddress: "",
+            remotePort: "",
+            state: "LISTEN",
+            isExternal: false,
+            isListening: true,
+            codeSignStatus: .invalid,
+            signingAuthority: ""
+        )
+        #expect(exposedRisk == .critical)
+    }
 }

@@ -3,8 +3,8 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 APP_NAME="MacShield"
-APP_VERSION="1.1.0"
-APP_BUILD="4"
+APP_VERSION="1.1.1"
+APP_BUILD="5"
 VOLUME_NAME="${APP_NAME} Installer"
 BUILD_DIR="${ROOT_DIR}/build"
 APP_BUNDLE="${BUILD_DIR}/${APP_NAME}.app"

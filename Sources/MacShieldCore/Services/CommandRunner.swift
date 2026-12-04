@@ -145,9 +145,13 @@ public actor CodeSignVerifier {
             // Step 2: Cryptographically verify the signature wasn't tampered with
             let verifyRes = await CommandRunner.run("/usr/bin/codesign", arguments: ["--verify", path], timeout: 5.0)
             if verifyRes.exitCode != 0 {
-                let verifyErr = verifyRes.stderr + verifyRes.stdout
+                let verifyErr = verifyRes.stderr + "\n" + verifyRes.stdout
                 if verifyErr.contains("not signed at all") {
                     value = (.unsigned, "미서명 바이너리")
+                } else if Self.isResourceOnlyVerificationError(verifyErr) {
+                    // Bundle resource drift (e.g. pip packages / __pycache__ inside Python.framework or Homebrew bundles)
+                    // does NOT mean the Mach-O executable itself was tampered with.
+                    value = Self.classifySignature(codesignOutput: combined)
                 } else {
                     value = (.invalid, "서명 변조/무결성 검증 실패")
                 }
@@ -158,6 +162,23 @@ public actor CodeSignVerifier {
 
         cache[path] = value
         return value
+    }
+
+    public static func isResourceOnlyVerificationError(_ verifyStderr: String) -> Bool {
+        let lower = verifyStderr.lowercased()
+        // Never treat actual code/signature tampering as harmless resource drift
+        if lower.contains("code or signature have been modified") ||
+            lower.contains("main executable failed") ||
+            lower.contains("invalid signature") ||
+            lower.contains("corrupt") {
+            return false
+        }
+        return lower.contains("sealed resource is missing or invalid") ||
+            lower.contains("file added:") ||
+            lower.contains("file missing:") ||
+            lower.contains("code has no resources") ||
+            lower.contains("bundle format is ambiguous") ||
+            lower.contains("in subcomponent:")
     }
 
     public static func classifySignature(codesignOutput: String) -> (CodeSignStatus, String) {
