@@ -32,6 +32,8 @@
   - **Feodo Tracker(Botnet C2)**, **Spamhaus DROP(CIDR 대역)**, **Emerging Threats**, **IPsum(Level 3)**, **Malicious SHA-256 Blocklist** 피드를 자동 동기화하여 실시간 외부 접속·파일 스캔에 반영하고, 원클릭으로 **macOS PF 커널 방화벽 일괄 차단** 적용 가능
 - **로그인 시 자동 실행 (`설정`)**:
   - `~/Library/LaunchAgents/com.macshield.security.plist` 원클릭 등록/해제(`--background`로 부팅 시 상단 메뉴바에서 조용히 보호 시작)
+- **인앱 자동 업데이트 (`설정` · `개요` · 메뉴바)**:
+  - GitHub Releases 최신 버전을 자동 확인하고, `MacShield-Installer.dmg` 다운로드 후 **SHA-256 무결성 해시 + `codesign --verify` 검증**을 통과한 경우에만 앱 번들을 안전하게 교체하고 자동 재시작합니다.
 - **안전한 격리함 (`~/.macshield/quarantine/`)**: 악성 파일을 이동하고 권한을 `000`으로 잠금. 원본 복원 및 영구 삭제 지원
 - **EICAR 탐지 자가 테스트**: 버튼 하나로 무해한 표준 EICAR 테스트 파일을 생성·탐지·격리하여 정상 작동 검증 가능
 

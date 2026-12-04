@@ -121,6 +121,8 @@ struct MainDashboardView: View {
             return coordinator.malwareFindings.filter { !$0.isQuarantined }.count
         case .alerts:
             return coordinator.unresolvedAlerts.count
+        case .settings:
+            return coordinator.availableUpdate != nil ? 1 : nil
         default:
             return nil
         }
@@ -129,6 +131,7 @@ struct MainDashboardView: View {
     private func badgeColor(for section: DashboardSection) -> Color {
         switch section {
         case .alerts, .malware: return .red
+        case .settings: return .blue
         default: return .orange
         }
     }
@@ -141,6 +144,64 @@ struct OverviewView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
+                // In-App Auto-Update Banner (visible when a newer GitHub Release exists or is installing)
+                if let release = coordinator.availableUpdate {
+                    HStack(spacing: 14) {
+                        Image(systemName: "arrow.down.circle.fill")
+                            .font(.title2)
+                            .foregroundStyle(.blue)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("새 버전 MacShield v\(release.version) 업데이트 가능 (현재 v\(coordinator.currentAppVersion))")
+                                .font(.subheadline.weight(.semibold))
+                            Text("SHA-256 무결성 검증 후 자동으로 최신 버전으로 교체하고 재시작합니다.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button("릴리즈 노트") {
+                            NSWorkspace.shared.open(release.htmlURL)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+
+                        Button("지금 업데이트 및 재시작") {
+                            Task {
+                                await coordinator.installAvailableUpdate {
+                                    NSApp.terminate(nil)
+                                }
+                            }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                    }
+                    .padding(14)
+                    .background(Color.blue.opacity(0.1), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .stroke(Color.blue.opacity(0.3), lineWidth: 1)
+                    )
+                } else if case .downloading(let progress, let msg) = coordinator.updateStatus {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            ProgressView().controlSize(.small)
+                            Text(msg).font(.subheadline.weight(.medium))
+                            Spacer()
+                            Text("\(Int(progress * 100))%").font(.caption.monospacedDigit())
+                        }
+                        ProgressView(value: progress)
+                    }
+                    .padding(14)
+                    .background(Color.blue.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                } else if case .installing(let msg) = coordinator.updateStatus {
+                    HStack(spacing: 10) {
+                        ProgressView().controlSize(.small)
+                        Text(msg).font(.subheadline.weight(.medium))
+                        Spacer()
+                    }
+                    .padding(14)
+                    .background(Color.blue.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+
                 // Hero Status Banner
                 HStack(spacing: 20) {
                     SecurityScoreRing(score: coordinator.securityScore, size: 112, lineWidth: 11)

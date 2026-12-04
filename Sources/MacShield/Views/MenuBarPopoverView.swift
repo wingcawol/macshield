@@ -112,6 +112,28 @@ struct MenuBarPopoverView: View {
                 .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
             }
 
+            // Update Available Pill
+            if let release = coordinator.availableUpdate {
+                HStack(spacing: 8) {
+                    Image(systemName: "arrow.down.circle.fill")
+                        .foregroundStyle(.blue)
+                    Text("새 버전 v\(release.version) 출시")
+                        .font(.caption.weight(.semibold))
+                    Spacer()
+                    Button("지금 업데이트") {
+                        Task {
+                            await coordinator.installAvailableUpdate {
+                                NSApp.terminate(nil)
+                            }
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.mini)
+                }
+                .padding(8)
+                .background(Color.blue.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
+            }
+
             // Recent unresolved alerts
             if !coordinator.unresolvedAlerts.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {

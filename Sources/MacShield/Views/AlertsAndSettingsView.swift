@@ -164,6 +164,97 @@ struct SettingsView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 SectionCard(
+                    title: "소프트웨어 자동 업데이트 (현재 v\(coordinator.currentAppVersion))",
+                    subtitle: "GitHub 공식 릴리즈를 확인하고 SHA-256 무결성 검증 후 앱 내에서 자동으로 업데이트합니다.",
+                    icon: "arrow.triangle.2.circlepath.circle.fill"
+                ) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Toggle("앱 실행 시 최신 버전 자동 확인", isOn: Binding(
+                            get: { coordinator.settings.autoCheckUpdates },
+                            set: { val in coordinator.updateSettings { $0.autoCheckUpdates = val } }
+                        ))
+
+                        HStack(spacing: 10) {
+                            Button {
+                                Task { await coordinator.checkForUpdates(silent: false) }
+                            } label: {
+                                Label("업데이트 지금 확인", systemImage: "magnifyingglass")
+                            }
+                            .buttonStyle(.bordered)
+                            .disabled(coordinator.isUpdatingApp)
+
+                            if let release = coordinator.availableUpdate {
+                                Button {
+                                    Task {
+                                        await coordinator.installAvailableUpdate {
+                                            NSApp.terminate(nil)
+                                        }
+                                    }
+                                } label: {
+                                    Label("v\(release.version) 자동 설치 및 재시작", systemImage: "arrow.down.circle.fill")
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .disabled(coordinator.isUpdatingApp)
+
+                                Button("GitHub 릴리즈 보기") {
+                                    NSWorkspace.shared.open(release.htmlURL)
+                                }
+                                .buttonStyle(.bordered)
+                            }
+
+                            Spacer()
+                        }
+
+                        switch coordinator.updateStatus {
+                        case .idle:
+                            Text("GitHub Releases(wingcawol/macshield)와 연동되어 있습니다.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        case .checking:
+                            HStack(spacing: 6) {
+                                ProgressView().controlSize(.small)
+                                Text("최신 버전을 확인하고 있습니다...")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        case .upToDate(let version, let checkedAt):
+                            Label("최신 버전(v\(version))입니다 · 확인 시각: \(checkedAt.formatted(date: .omitted, time: .shortened))", systemImage: "checkmark.circle.fill")
+                                .font(.caption)
+                                .foregroundStyle(.green)
+                        case .updateAvailable(let release):
+                            VStack(alignment: .leading, spacing: 4) {
+                                Label("새 버전 \(release.title) 사용 가능", systemImage: "sparkles")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.blue)
+                                if !release.releaseNotes.isEmpty {
+                                    Text(release.releaseNotes)
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(5)
+                                        .padding(8)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 6))
+                                }
+                            }
+                        case .downloading(let progress, let msg):
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(msg).font(.caption.weight(.medium))
+                                ProgressView(value: progress)
+                            }
+                        case .installing(let msg):
+                            HStack(spacing: 6) {
+                                ProgressView().controlSize(.small)
+                                Text(msg).font(.caption.weight(.medium))
+                            }
+                        case .failed(let err):
+                            Label(err, systemImage: "exclamationmark.triangle.fill")
+                                .font(.caption)
+                                .foregroundStyle(.orange)
+                        }
+                    }
+                }
+
+                SectionCard(
                     title: "위협 대응 정책",
                     subtitle: "진단 전용, 확인 후 조치, 고위험 자동 대응 중 원하는 운영 방식을 선택합니다.",
                     icon: "shield.lefthalf.filled"

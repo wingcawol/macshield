@@ -552,4 +552,49 @@ struct MacShieldTests {
         )
         #expect(cargoRisk == .info)
     }
+
+    @Test("자동 업데이트 SemVer 비교, GitHub 릴리즈 JSON 파싱 및 SHA-256 무결성 검증")
+    func testAutoUpdateParsingAndVerification() throws {
+        #expect(AutoUpdateService.isNewerVersion("v1.1.0", than: "1.0.1"))
+        #expect(AutoUpdateService.isNewerVersion("1.10.0", than: "1.9.9"))
+        #expect(AutoUpdateService.isNewerVersion("2.0.0", than: "1.99.99"))
+        #expect(!AutoUpdateService.isNewerVersion("v1.1.0", than: "1.1.0"))
+        #expect(!AutoUpdateService.isNewerVersion("1.0.1", than: "1.1.0"))
+
+        let sampleJSON = """
+        {
+          "tag_name": "v1.2.0",
+          "name": "MacShield v1.2.0",
+          "body": "Bug fixes and improvements",
+          "html_url": "https://github.com/wingcawol/macshield/releases/tag/v1.2.0",
+          "published_at": "2026-12-04T14:00:00Z",
+          "assets": [
+            {
+              "name": "MacShield-Installer.dmg",
+              "browser_download_url": "https://github.com/wingcawol/macshield/releases/download/v1.2.0/MacShield-Installer.dmg"
+            },
+            {
+              "name": "MacShield-Installer.dmg.sha256",
+              "browser_download_url": "https://github.com/wingcawol/macshield/releases/download/v1.2.0/MacShield-Installer.dmg.sha256"
+            }
+          ]
+        }
+        """.data(using: .utf8)!
+
+        let info = try AutoUpdateService.parseReleaseJSON(sampleJSON)
+        #expect(info.version == "1.2.0")
+        #expect(info.tagName == "v1.2.0")
+        #expect(info.dmgDownloadURL.lastPathComponent == "MacShield-Installer.dmg")
+        #expect(info.sha256URL?.lastPathComponent == "MacShield-Installer.dmg.sha256")
+
+        // Verify SHA-256 parsing and file hashing
+        let tempFile = FileManager.default.temporaryDirectory.appendingPathComponent("macshield-sha-test-\(UUID().uuidString).bin")
+        try "MacShield-Update-Payload".write(to: tempFile, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: tempFile) }
+
+        let computed = try AutoUpdateService.computeSHA256(for: tempFile)
+        let checksumFileText = "\(computed)  MacShield-Installer.dmg\n"
+        let parsed = AutoUpdateService.parseExpectedSHA256(from: checksumFileText)
+        #expect(parsed == computed)
+    }
 }

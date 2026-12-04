@@ -583,6 +583,49 @@ public struct ExternalEnginesStatus: Sendable {
     public var isYaraInstalled: Bool { yaraPath != nil }
 }
 
+// MARK: - Software Auto-Update Models
+
+public struct AppReleaseInfo: Codable, Equatable, Sendable {
+    public let version: String
+    public let tagName: String
+    public let title: String
+    public let releaseNotes: String
+    public let htmlURL: URL
+    public let dmgDownloadURL: URL
+    public let sha256URL: URL?
+    public let publishedAt: Date?
+
+    public init(
+        version: String,
+        tagName: String,
+        title: String,
+        releaseNotes: String,
+        htmlURL: URL,
+        dmgDownloadURL: URL,
+        sha256URL: URL? = nil,
+        publishedAt: Date? = nil
+    ) {
+        self.version = version
+        self.tagName = tagName
+        self.title = title
+        self.releaseNotes = releaseNotes
+        self.htmlURL = htmlURL
+        self.dmgDownloadURL = dmgDownloadURL
+        self.sha256URL = sha256URL
+        self.publishedAt = publishedAt
+    }
+}
+
+public enum UpdateStatus: Equatable, Sendable {
+    case idle
+    case checking
+    case upToDate(currentVersion: String, checkedAt: Date)
+    case updateAvailable(AppReleaseInfo)
+    case downloading(progress: Double, message: String)
+    case installing(message: String)
+    case failed(String)
+}
+
 // MARK: - Settings
 
 public struct ShieldSettings: Codable, Sendable {
@@ -593,6 +636,7 @@ public struct ShieldSettings: Codable, Sendable {
     public var monitorDownloadsEnabled: Bool
     public var notificationsEnabled: Bool
     public var autoSyncThreatIntel: Bool
+    public var autoCheckUpdates: Bool
     public var networkPollIntervalSeconds: Int
     public var trustedProcessNames: [String]
     public var trustedIPs: [String]
@@ -605,6 +649,7 @@ public struct ShieldSettings: Codable, Sendable {
         monitorDownloadsEnabled: Bool = true,
         notificationsEnabled: Bool = true,
         autoSyncThreatIntel: Bool = true,
+        autoCheckUpdates: Bool = true,
         networkPollIntervalSeconds: Int = 8,
         trustedProcessNames: [String] = [],
         trustedIPs: [String] = []
@@ -616,6 +661,7 @@ public struct ShieldSettings: Codable, Sendable {
         self.monitorDownloadsEnabled = monitorDownloadsEnabled
         self.notificationsEnabled = notificationsEnabled
         self.autoSyncThreatIntel = autoSyncThreatIntel
+        self.autoCheckUpdates = autoCheckUpdates
         self.networkPollIntervalSeconds = networkPollIntervalSeconds
         self.trustedProcessNames = trustedProcessNames
         self.trustedIPs = trustedIPs
@@ -624,7 +670,8 @@ public struct ShieldSettings: Codable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case responseMode, realtimeProtectionEnabled, monitorNetworkEnabled,
              monitorPersistenceEnabled, monitorDownloadsEnabled, notificationsEnabled,
-             autoSyncThreatIntel, networkPollIntervalSeconds, trustedProcessNames, trustedIPs
+             autoSyncThreatIntel, autoCheckUpdates, networkPollIntervalSeconds,
+             trustedProcessNames, trustedIPs
     }
 
     public init(from decoder: Decoder) throws {
@@ -636,6 +683,7 @@ public struct ShieldSettings: Codable, Sendable {
         self.monitorDownloadsEnabled = try c.decodeIfPresent(Bool.self, forKey: .monitorDownloadsEnabled) ?? true
         self.notificationsEnabled = try c.decodeIfPresent(Bool.self, forKey: .notificationsEnabled) ?? true
         self.autoSyncThreatIntel = try c.decodeIfPresent(Bool.self, forKey: .autoSyncThreatIntel) ?? true
+        self.autoCheckUpdates = try c.decodeIfPresent(Bool.self, forKey: .autoCheckUpdates) ?? true
         self.networkPollIntervalSeconds = try c.decodeIfPresent(Int.self, forKey: .networkPollIntervalSeconds) ?? 8
         self.trustedProcessNames = try c.decodeIfPresent([String].self, forKey: .trustedProcessNames) ?? []
         self.trustedIPs = try c.decodeIfPresent([String].self, forKey: .trustedIPs) ?? []

@@ -41,6 +41,7 @@ Switch response policies anytime from the menu bar popover or dashboard:
 
 - **PID/Event Deduplication**: collapses repeated alerts from the same PID/event into a single entry with an occurrence counter (`×N`) to keep alerts readable and prevent security score drops.
 - **Launch at Login**: one-click `LaunchAgent` registration (`--background`) to start silently in the menu bar on login.
+- **In-App Auto-Update**: automatically checks GitHub Releases for newer versions, verifies the downloaded DMG against its published **SHA-256 checksum** and `codesign --verify`, atomically replaces `MacShield.app`, and relaunches automatically.
 - **Exportable Security Reports**: export a complete Markdown security audit report anytime.
 
 ---

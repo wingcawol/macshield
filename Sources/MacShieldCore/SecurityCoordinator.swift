@@ -10,6 +10,7 @@ public final class SecurityCoordinator: ObservableObject {
     public let threatIntelService: ThreatIntelService
     public let externalEnginesService: ExternalEnginesService
     public let loginItemService: LoginItemService
+    public let updateService: AutoUpdateService
 
     // Published State
     @Published public var settings: ShieldSettings
@@ -26,6 +27,7 @@ public final class SecurityCoordinator: ObservableObject {
     @Published public var threatIntelSummary: ThreatIntelSummary = ThreatIntelSummary()
     @Published public var externalEnginesStatus: ExternalEnginesStatus = ExternalEnginesStatus()
     @Published public var isAutoStartEnabled: Bool = false
+    @Published public var updateStatus: UpdateStatus = .idle
 
     @Published public var isRefreshingNetwork: Bool = false
     @Published public var isRefreshingAudit: Bool = false
@@ -54,6 +56,7 @@ public final class SecurityCoordinator: ObservableObject {
         threatIntelService: ThreatIntelService = ThreatIntelService(),
         externalEnginesService: ExternalEnginesService = ExternalEnginesService(),
         loginItemService: LoginItemService = LoginItemService(),
+        updateService: AutoUpdateService = AutoUpdateService(),
         storageDirectory: URL? = nil,
         userDefaults: UserDefaults = .standard
     ) {
@@ -63,6 +66,7 @@ public final class SecurityCoordinator: ObservableObject {
         self.threatIntelService = threatIntelService
         self.externalEnginesService = externalEnginesService
         self.loginItemService = loginItemService
+        self.updateService = updateService
         self.userDefaults = userDefaults
 
         let baseDir = storageDirectory ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".macshield")
@@ -125,6 +129,26 @@ public final class SecurityCoordinator: ObservableObject {
         return max(max(maxAlert, maxConn), max(maxProc, maxMalware))
     }
 
+    public var currentAppVersion: String {
+        AutoUpdateService.currentAppVersion
+    }
+
+    public var availableUpdate: AppReleaseInfo? {
+        if case .updateAvailable(let info) = updateStatus {
+            return info
+        }
+        return nil
+    }
+
+    public var isUpdatingApp: Bool {
+        switch updateStatus {
+        case .checking, .downloading, .installing:
+            return true
+        default:
+            return false
+        }
+    }
+
     // MARK: - Lifecycle & Realtime Watchers
 
     public func startProtection() {
@@ -135,6 +159,9 @@ public final class SecurityCoordinator: ObservableObject {
                 if stale {
                     await syncThreatIntel(silent: true)
                 }
+            }
+            if settings.autoCheckUpdates {
+                await checkForUpdates(silent: true)
             }
         }
         restartWatchers()
@@ -842,6 +869,61 @@ public final class SecurityCoordinator: ObservableObject {
         isAutoStartEnabled = loginItemService.isAutoStartEnabled()
         showBanner(msg)
         await refreshAuditAndPersistence()
+    }
+
+    // MARK: - In-App Auto-Update
+
+    public func checkForUpdates(silent: Bool = false) async {
+        guard !isUpdatingApp else { return }
+        updateStatus = .checking
+        let result = await updateService.checkForUpdates(currentVersion: currentAppVersion)
+        updateStatus = result
+
+        switch result {
+        case .updateAvailable(let release):
+            if settings.notificationsEnabled {
+                NotificationService.shared.sendNotification(
+                    title: "MacShield 업데이트 사용 가능",
+                    subtitle: "새 버전 v\(release.version)이 출시되었습니다.",
+                    body: "대시보드 또는 설정에서 원클릭으로 자동 업데이트할 수 있습니다.",
+                    critical: false
+                )
+            }
+            if !silent {
+                showBanner("새 버전 MacShield v\(release.version)이 있습니다. 지금 업데이트할 수 있습니다.")
+            }
+        case .upToDate(let version, _):
+            if !silent {
+                showBanner("현재 최신 버전(v\(version))을 사용 중입니다.")
+            }
+        case .failed(let msg):
+            if !silent {
+                showBanner(msg)
+            }
+        default:
+            break
+        }
+    }
+
+    public func installAvailableUpdate(onReadyToTerminate: @escaping () -> Void) async {
+        guard let release = availableUpdate else { return }
+        updateStatus = .downloading(progress: 0.05, message: "업데이트 준비 중...")
+
+        let result = await updateService.downloadAndInstall(release: release) { [weak self] status in
+            Task { @MainActor in
+                self?.updateStatus = status
+            }
+        }
+
+        switch result {
+        case .success:
+            showBanner("MacShield v\(release.version) 설치 완료! 앱을 재시작합니다...")
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            onReadyToTerminate()
+        case .failure(let error):
+            updateStatus = .failed(error.localizedDescription)
+            showBanner("자동 업데이트 실패: \(error.localizedDescription)")
+        }
     }
 
     // MARK: - Report Export
