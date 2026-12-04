@@ -42,7 +42,8 @@ Switch response policies anytime from the menu bar popover or dashboard:
 - **PID/Event Deduplication**: collapses repeated alerts from the same PID/event into a single entry with an occurrence counter (`×N`) to keep alerts readable and prevent security score drops.
 - **Launch at Login**: one-click `LaunchAgent` registration (`--background`) to start silently in the menu bar on login.
 - **In-App Auto-Update**: automatically checks GitHub Releases for newer versions, verifies the downloaded DMG against its published **SHA-256 checksum** and `codesign --verify`, atomically replaces `MacShield.app`, and relaunches automatically.
-- **Privacy-Safe False-Positive & Threat Triage Reporting**: one-click GitHub Issues report composer that automatically redacts macOS usernames, `/Users/<name>` paths, hostnames, and private LAN IPs while letting you preview and annotate before submitting.
+- **Privacy-Safe Reporting & GitHub Cloud Triage**: one-click GitHub Issues report composer that automatically redacts macOS usernames, `/Users/<name>` paths, hostnames, and private LAN IPs. Incoming issues are automatically analyzed on GitHub Actions (with optional `GEMINI_API_KEY` deep analysis), and applying the maintainer-only `auto-fix` label opens a validated rule-update PR.
+- **Live Remote Security Rules (`rules/security_rules.json`)**: merged rule updates propagate automatically to all Macs every 6 hours (or on demand) without reinstalling the app.
 - **Exportable Security Reports**: export a complete Markdown security audit report anytime.
 
 ---

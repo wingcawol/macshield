@@ -692,4 +692,61 @@ struct MacShieldTests {
         )
         #expect(truncated.wasTruncatedForURL)
     }
+
+    @Test("원격 보안 규칙 검증(와일드카드 차단) 및 네트워크·악성코드 엔진 동적 반영")
+    func testRemoteSecurityRulesValidationAndApplication() throws {
+        let raw = RemoteSecurityRules(
+            schemaVersion: 1,
+            rulesVersion: "2026.12.05.9",
+            trustedSigningVendors: ["TrustedNewCorp", "*", "a"],
+            safeDevToolPathFragments: ["/.mynewtool/", "/", "not-dot/"],
+            trustedProcessNames: ["SafeHelper", "*"],
+            extraSuspiciousPorts: ["7777", "notaport"],
+            extraMaliciousHashes: [
+                "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": "RemoteHotfix.Trojan",
+                "short": "Invalid"
+            ],
+            extraTrustedFirstPartyCIDRs: ["198.51.100.0/24", "bad-cidr"]
+        )
+
+        let clean = try RemoteRulesService.validateAndSanitize(raw)
+        #expect(clean.trustedSigningVendors == ["TrustedNewCorp"])
+        #expect(clean.safeDevToolPathFragments == ["/.mynewtool/"])
+        #expect(clean.trustedProcessNames == ["SafeHelper"])
+        #expect(clean.extraSuspiciousPorts == ["7777"])
+        #expect(clean.extraMaliciousHashes.count == 1)
+        #expect(clean.extraTrustedFirstPartyCIDRs == ["198.51.100.0/24"])
+
+        // 1. Dynamic safeDevToolPathFragments suppresses hidden dot-folder false positive
+        let (devToolRisk, _) = NetworkMonitorService.assessRisk(
+            processName: "mycli",
+            processPath: "/Users/minsu/.mynewtool/bin/mycli",
+            localAddress: "192.168.0.5",
+            localPort: "55000",
+            remoteAddress: "93.184.216.34",
+            remotePort: "443",
+            state: "ESTABLISHED",
+            isExternal: true,
+            isListening: false,
+            codeSignStatus: .adHocSigned,
+            remoteRules: clean
+        )
+        #expect(devToolRisk == .info)
+
+        // 2. Dynamic extraSuspiciousPorts flags new C2 port on unsigned binary
+        let (portRisk, _) = NetworkMonitorService.assessRisk(
+            processName: "weirdbin",
+            processPath: "/Applications/Weird.app/Contents/MacOS/weirdbin",
+            localAddress: "192.168.0.5",
+            localPort: "55000",
+            remoteAddress: "203.0.113.55",
+            remotePort: "7777",
+            state: "ESTABLISHED",
+            isExternal: true,
+            isListening: false,
+            codeSignStatus: .adHocSigned,
+            remoteRules: clean
+        )
+        #expect(portRisk == .high)
+    }
 }

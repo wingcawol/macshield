@@ -11,6 +11,7 @@ public final class SecurityCoordinator: ObservableObject {
     public let externalEnginesService: ExternalEnginesService
     public let loginItemService: LoginItemService
     public let updateService: AutoUpdateService
+    public let remoteRulesService: RemoteRulesService
 
     // Published State
     @Published public var settings: ShieldSettings
@@ -28,10 +29,12 @@ public final class SecurityCoordinator: ObservableObject {
     @Published public var externalEnginesStatus: ExternalEnginesStatus = ExternalEnginesStatus()
     @Published public var isAutoStartEnabled: Bool = false
     @Published public var updateStatus: UpdateStatus = .idle
+    @Published public var remoteRulesSummary: RemoteRulesSummary = RemoteRulesSummary()
 
     @Published public var isRefreshingNetwork: Bool = false
     @Published public var isRefreshingAudit: Bool = false
     @Published public var isSyncingThreatIntel: Bool = false
+    @Published public var isSyncingRemoteRules: Bool = false
     @Published public var isInstallingEngine: Bool = false
     @Published public var engineInstallStatusMessage: String?
     @Published public var lastRefreshTime: Date?
@@ -40,6 +43,7 @@ public final class SecurityCoordinator: ObservableObject {
 
     // Private Watchers & Tasks
     private var realtimeLoopTask: Task<Void, Never>?
+    private var periodicSyncTask: Task<Void, Never>?
     private var scanTask: Task<Void, Never>?
     private var downloadsWatcher: DirectoryWatcher?
     private var userLaunchAgentWatcher: DirectoryWatcher?
@@ -57,6 +61,7 @@ public final class SecurityCoordinator: ObservableObject {
         externalEnginesService: ExternalEnginesService = ExternalEnginesService(),
         loginItemService: LoginItemService = LoginItemService(),
         updateService: AutoUpdateService = AutoUpdateService(),
+        remoteRulesService: RemoteRulesService = RemoteRulesService(),
         storageDirectory: URL? = nil,
         userDefaults: UserDefaults = .standard
     ) {
@@ -67,6 +72,7 @@ public final class SecurityCoordinator: ObservableObject {
         self.externalEnginesService = externalEnginesService
         self.loginItemService = loginItemService
         self.updateService = updateService
+        self.remoteRulesService = remoteRulesService
         self.userDefaults = userDefaults
 
         let baseDir = storageDirectory ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".macshield")
@@ -85,6 +91,7 @@ public final class SecurityCoordinator: ObservableObject {
         self.externalEnginesStatus = externalEnginesService.detectStatus()
         self.clamAVPath = externalEnginesStatus.clamscanPath
         self.threatIntelSummary = threatIntelService.currentSummary()
+        self.remoteRulesSummary = remoteRulesService.currentSummary()
         self.isAutoStartEnabled = loginItemService.isAutoStartEnabled()
         self.alerts = Self.deduplicateAlerts(loadPersistedAlerts())
 
@@ -155,9 +162,13 @@ public final class SecurityCoordinator: ObservableObject {
         Task {
             await refreshAll()
             if settings.autoSyncThreatIntel {
-                let stale = threatIntelSummary.lastUpdated.map { Date().timeIntervalSince($0) > 6 * 3600 } ?? true
-                if stale {
+                let staleIntel = threatIntelSummary.lastUpdated.map { Date().timeIntervalSince($0) > 6 * 3600 } ?? true
+                if staleIntel {
                     await syncThreatIntel(silent: true)
+                }
+                let staleRules = remoteRulesSummary.lastSyncedAt.map { Date().timeIntervalSince($0) > 6 * 3600 } ?? true
+                if staleRules {
+                    await syncRemoteRules(silent: true)
                 }
             }
             if settings.autoCheckUpdates {
@@ -165,14 +176,37 @@ public final class SecurityCoordinator: ObservableObject {
             }
         }
         restartWatchers()
+        startPeriodicCloudSyncLoop()
     }
 
     public func stopProtection() {
         realtimeLoopTask?.cancel()
         realtimeLoopTask = nil
+        periodicSyncTask?.cancel()
+        periodicSyncTask = nil
         downloadsWatcher?.stop()
         userLaunchAgentWatcher?.stop()
         globalLaunchAgentWatcher?.stop()
+    }
+
+    private func startPeriodicCloudSyncLoop() {
+        periodicSyncTask?.cancel()
+        periodicSyncTask = Task { [weak self] in
+            // Lightweight check every 6 hours for new remote rules & app releases
+            let sixHoursNanos: UInt64 = 6 * 3600 * 1_000_000_000
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: sixHoursNanos)
+                if Task.isCancelled { break }
+                guard let self else { break }
+                if self.settings.autoSyncThreatIntel {
+                    await self.syncRemoteRules(silent: true)
+                    await self.syncThreatIntel(silent: true)
+                }
+                if self.settings.autoCheckUpdates {
+                    await self.checkForUpdates(silent: true)
+                }
+            }
+        }
     }
 
     public func updateSettings(_ transform: (inout ShieldSettings) -> Void) {
@@ -255,11 +289,13 @@ public final class SecurityCoordinator: ObservableObject {
 
         let trustedProcs = Set(settings.trustedProcessNames)
         let trustedIPSet = Set(settings.trustedIPs)
+        let activeRemoteRules = remoteRulesService.currentRules()
 
         async let conns = networkService.scanConnections(
             trustedProcesses: trustedProcs,
             trustedIPs: trustedIPSet,
-            threatIntel: threatIntelService
+            threatIntel: threatIntelService,
+            remoteRules: activeRemoteRules
         )
         async let fw = networkService.fetchFirewallStatus()
 
@@ -350,7 +386,11 @@ public final class SecurityCoordinator: ObservableObject {
         try? await Task.sleep(nanoseconds: 700_000_000)
 
         for url in urls {
-            var detected = malwareService.scanSingleFile(at: url, threatIntel: threatIntelService)
+            var detected = malwareService.scanSingleFile(
+                at: url,
+                threatIntel: threatIntelService,
+                remoteRules: remoteRulesService.currentRules()
+            )
             if detected == nil && externalEnginesService.detectStatus().isYaraInstalled {
                 let yaraHits = await externalEnginesService.runYaraScan(paths: [url]) { [malwareService] target in
                     malwareService.computeSHA256(url: target)
@@ -694,6 +734,7 @@ public final class SecurityCoordinator: ObservableObject {
         let service = malwareService
         let intel = threatIntelService
         let engines = externalEnginesService
+        let rules = remoteRulesService.currentRules()
         scanTask = Task { [weak self] in
             let results = await service.scanPaths(
                 paths,
@@ -701,7 +742,8 @@ public final class SecurityCoordinator: ObservableObject {
                 includeClamAV: true,
                 includeYara: true,
                 threatIntel: intel,
-                externalEngines: engines
+                externalEngines: engines,
+                remoteRules: rules
             ) { progress in
                 Task { @MainActor in
                     self?.scanProgress = progress
@@ -773,6 +815,23 @@ public final class SecurityCoordinator: ObservableObject {
     }
 
     // MARK: - Threat Intel, ClamAV, YARA & Auto-Start Actions
+
+    public func syncRemoteRules(silent: Bool = false) async {
+        guard !isSyncingRemoteRules else { return }
+        isSyncingRemoteRules = true
+        defer { isSyncingRemoteRules = false }
+
+        let summary = await remoteRulesService.syncRules()
+        remoteRulesSummary = summary
+        if !silent {
+            if let err = summary.lastError {
+                showBanner(err)
+            } else {
+                showBanner("원격 보안 규칙(\(summary.rulesVersion)) 동기화 완료: 신뢰 벤더 \(summary.vendorCount)개 · 개발 경로 \(summary.devPathCount)개")
+            }
+        }
+        await refreshNetwork(triggerRealtimeAlerts: false)
+    }
 
     public func syncThreatIntel(silent: Bool = false) async {
         guard !isSyncingThreatIntel else { return }

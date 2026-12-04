@@ -273,6 +273,37 @@ struct SettingsView: View {
                                 .font(.caption)
                                 .foregroundStyle(.orange)
                         }
+
+                        Divider()
+
+                        // Live Remote Security Rules Row
+                        HStack(spacing: 12) {
+                            Image(systemName: "bolt.horizontal.circle.fill")
+                                .font(.title3)
+                                .foregroundStyle(.teal)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("실시간 원격 보안 규칙 (\(coordinator.remoteRulesSummary.rulesVersion))")
+                                    .font(.subheadline.weight(.semibold))
+                                if let synced = coordinator.remoteRulesSummary.lastSyncedAt {
+                                    Text("최근 동기화: \(synced.formatted(date: .abbreviated, time: .shortened)) · 신뢰 벤더 \(coordinator.remoteRulesSummary.vendorCount)개 · 개발 경로 \(coordinator.remoteRulesSummary.devPathCount)개 · 추가 악성 해시 \(coordinator.remoteRulesSummary.extraHashCount)개")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                } else {
+                                    Text("앱 재설치 없이 오탐 방지 및 최신 탐지 규칙을 6시간마다 자동 수신합니다.")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            Spacer()
+                            Button {
+                                Task { await coordinator.syncRemoteRules(silent: false) }
+                            } label: {
+                                Label(coordinator.isSyncingRemoteRules ? "동기화 중..." : "보안 규칙 지금 동기화", systemImage: "arrow.triangle.2.circlepath")
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .disabled(coordinator.isSyncingRemoteRules)
+                        }
                     }
                 }
 

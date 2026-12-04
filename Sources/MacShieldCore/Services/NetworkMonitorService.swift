@@ -34,7 +34,8 @@ public final class NetworkMonitorService: Sendable {
     public func scanConnections(
         trustedProcesses: Set<String> = [],
         trustedIPs: Set<String> = [],
-        threatIntel: ThreatIntelService? = nil
+        threatIntel: ThreatIntelService? = nil,
+        remoteRules: RemoteSecurityRules? = nil
     ) async -> [NetworkConnection] {
         let result = await CommandRunner.run("/usr/sbin/lsof", arguments: ["-nP", "-iTCP", "-iUDP"], timeout: 10.0)
         guard !result.stdout.isEmpty else { return [] }
@@ -78,7 +79,8 @@ public final class NetworkMonitorService: Sendable {
                 trustedProcesses: trustedProcesses,
                 trustedIPs: trustedIPs,
                 threatIntelHit: threatIntelMatch?.description,
-                threatIntelHighConfidence: threatIntelMatch?.isHighConfidenceC2 ?? true
+                threatIntelHighConfidence: threatIntelMatch?.isHighConfidenceC2 ?? true,
+                remoteRules: remoteRules
             )
 
             connections.append(NetworkConnection(
@@ -240,9 +242,12 @@ public final class NetworkMonitorService: Sendable {
         "1Password", "AgileBits", "Dropbox", "Spotify", "Discord"
     ]
 
-    public static func isRecognizedVendor(_ authority: String) -> Bool {
+    public static func isRecognizedVendor(_ authority: String, extraVendors: [String] = []) -> Bool {
         guard !authority.isEmpty else { return false }
-        return wellKnownTrustedVendors.contains { authority.localizedCaseInsensitiveContains($0) }
+        if wellKnownTrustedVendors.contains(where: { authority.localizedCaseInsensitiveContains($0) }) {
+            return true
+        }
+        return extraVendors.contains(where: { authority.localizedCaseInsensitiveContains($0) })
     }
 
     public static let standardWebAndMailPorts: Set<String> = [
@@ -264,10 +269,13 @@ public final class NetworkMonitorService: Sendable {
         trustedProcesses: Set<String> = [],
         trustedIPs: Set<String> = [],
         threatIntelHit: String? = nil,
-        threatIntelHighConfidence: Bool = true
+        threatIntelHighConfidence: Bool = true,
+        remoteRules: RemoteSecurityRules? = nil
     ) -> (ThreatSeverity, [String]) {
-        if trustedProcesses.contains(processName) || (!remoteAddress.isEmpty && trustedIPs.contains(remoteAddress)) {
-            return (.info, ["사용자 신뢰 목록에 등록됨"])
+        if trustedProcesses.contains(processName) ||
+            (remoteRules?.trustedProcessNames.contains(processName) == true) ||
+            (!remoteAddress.isEmpty && trustedIPs.contains(remoteAddress)) {
+            return (.info, ["사용자/규칙 신뢰 목록에 등록됨"])
         }
 
         var severity: ThreatSeverity = .info
@@ -283,12 +291,20 @@ public final class NetworkMonitorService: Sendable {
         let lowerName = processName.lowercased()
         let lowerPath = processPath.lowercased()
         let isVerifiedSigned = codeSignStatus.isTrusted // .appleSigned || .developerSigned (verified by codesign)
-        let isMajorVendor = codeSignStatus == .appleSigned || isRecognizedVendor(signingAuthority)
+        let isMajorVendor = codeSignStatus == .appleSigned ||
+            isRecognizedVendor(signingAuthority, extraVendors: remoteRules?.trustedSigningVendors ?? [])
         let isShellBinary = Self.shellAndScriptingBinaries.contains(lowerName)
         let serviceLabel = isExternal ? TrustedServiceIPs.serviceName(for: remoteAddress) : nil
-        let isFirstPartyGoogleOrApple = isExternal && TrustedServiceIPs.isNeverBlockFirstParty(remoteAddress)
+        let matchesExtraFirstParty: Bool = {
+            guard isExternal,
+                  let extras = remoteRules?.extraTrustedFirstPartyCIDRs, !extras.isEmpty,
+                  let ipInt = IPv4CIDR.ipv4ToUInt32(remoteAddress) else { return false }
+            return extras.compactMap(IPv4CIDR.init(cidrString:)).contains { $0.contains(ipInt) }
+        }()
+        let isFirstPartyGoogleOrApple = (isExternal && TrustedServiceIPs.isNeverBlockFirstParty(remoteAddress)) || matchesExtraFirstParty
         let isSharedCloud = isExternal && TrustedServiceIPs.isSharedCloudOrCDN(remoteAddress)
         let isStandardPort = Self.standardWebAndMailPorts.contains(remotePort)
+        let effectiveSuspiciousPorts = Self.suspiciousPorts.union(remoteRules?.extraSuspiciousPorts ?? [])
 
         // 1. Threat Intelligence C2 / Spamhaus DROP match
         if let threatIntelHit, !isFirstPartyGoogleOrApple {
@@ -319,7 +335,7 @@ public final class NetworkMonitorService: Sendable {
 
             // 3. Shell / scripting reverse-shell detection (checked even if Apple-signed like /bin/bash!)
             if isShellBinary {
-                if Self.suspiciousPorts.contains(remotePort) {
+                if effectiveSuspiciousPorts.contains(remotePort) {
                     elevate(.critical, reason: "셸/스크립트 도구(\(processName))가 의심 포트(\(remotePort))로 외부 연결 (리버스 셸 의심)")
                 } else if isFirstPartyGoogleOrApple && isStandardPort {
                     elevate(.low, reason: "셸 도구의 \(serviceLabel ?? "공식") HTTPS 통신")
@@ -339,6 +355,7 @@ public final class NetworkMonitorService: Sendable {
             }
 
             // 5. Hidden dot-directory execution (e.g. ~/.gemini, ~/.rustup, ~/.vscode, ~/.cursor)
+            let remoteDevFragments = remoteRules?.safeDevToolPathFragments ?? []
             let isKnownDevToolDotPath = lowerPath.contains("/.pyenv/") ||
                 lowerPath.contains("/.nvm/") ||
                 lowerPath.contains("/.cargo/") ||
@@ -357,7 +374,8 @@ public final class NetworkMonitorService: Sendable {
                 lowerPath.contains("/.deno/") ||
                 lowerPath.contains("/.fnm/") ||
                 lowerPath.contains("/.ghcup/") ||
-                lowerPath.contains("/.conda/")
+                lowerPath.contains("/.conda/") ||
+                remoteDevFragments.contains(where: { lowerPath.contains($0) })
 
             if lowerPath.contains("/.") && !isKnownDevToolDotPath {
                 if isVerifiedSigned {
@@ -372,7 +390,7 @@ public final class NetworkMonitorService: Sendable {
             }
 
             // 6. Suspicious C2/backdoor remote ports
-            if Self.suspiciousPorts.contains(remotePort) && !isShellBinary {
+            if effectiveSuspiciousPorts.contains(remotePort) && !isShellBinary {
                 if isMajorVendor {
                     elevate(.low, reason: "비표준 포트(\(remotePort)) 연결 (신뢰 벤더 서명: \(signingAuthority))")
                 } else if isVerifiedSigned {

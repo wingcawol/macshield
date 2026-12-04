@@ -1,0 +1,110 @@
+name: Cloud Report Triage & Safe Auto-Fix PR
+
+on:
+  issues:
+    types: [opened, labeled]
+
+permissions:
+  contents: write
+  issues: write
+  pull-requests: write
+
+jobs:
+  auto-triage-comment:
+    name: Automated Security Report Triage
+    if: |
+      github.event.action == 'opened' && (
+        contains(github.event.issue.labels.*.name, 'triage') ||
+        contains(github.event.issue.labels.*.name, 'false-positive') ||
+        contains(github.event.issue.labels.*.name, 'threat-review') ||
+        contains(github.event.issue.title, '[오탐 제보]') ||
+        contains(github.event.issue.title, '[위협 분석 요청]')
+      )
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Analyze MacShield report
+        env:
+          ISSUE_TITLE: ${{ github.event.issue.title }}
+          ISSUE_BODY: ${{ github.event.issue.body }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          python3 scripts/triage_report.py analyze > triage_comment.md
+
+      - name: Post automated triage comment
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+        run: |
+          gh issue comment "$ISSUE_NUMBER" --body-file triage_comment.md
+
+  auto-fix-rules-pr:
+    name: Generate Safe Rule Update PR (Maintainer Approved)
+    # SECURITY GATE: Only the repository owner adding the 'auto-fix' label can trigger a rule-update PR.
+    if: |
+      github.event.action == 'labeled' &&
+      github.event.label.name == 'auto-fix' &&
+      github.event.sender.login == github.repository_owner
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Apply validated rule update
+        id: apply
+        env:
+          ISSUE_TITLE: ${{ github.event.issue.title }}
+          ISSUE_BODY: ${{ github.event.issue.body }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+        run: |
+          RESULT=$(python3 scripts/triage_report.py apply-fix)
+          echo "$RESULT"
+          CHANGED=$(echo "$RESULT" | python3 -c "import sys,json; print('true' if json.load(sys.stdin).get('changed') else 'false')")
+          SUMMARY=$(echo "$RESULT" | python3 -c "import sys,json; print(json.load(sys.stdin).get('summary',''))")
+          RULES_VER=$(echo "$RESULT" | python3 -c "import sys,json; print(json.load(sys.stdin).get('rulesVersion',''))")
+          echo "changed=${CHANGED}" >> "$GITHUB_OUTPUT"
+          echo "summary=${SUMMARY}" >> "$GITHUB_OUTPUT"
+          echo "rules_version=${RULES_VER}" >> "$GITHUB_OUTPUT"
+
+      - name: Create Pull Request for maintainer review
+        if: steps.apply.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          SUMMARY: ${{ steps.apply.outputs.summary }}
+          RULES_VER: ${{ steps.apply.outputs.rules_version }}
+        run: |
+          BRANCH="autofix/issue-${ISSUE_NUMBER}"
+          git config user.name "macshield-bot"
+          git config user.email "macshield-bot@users.noreply.github.com"
+          git checkout -b "$BRANCH"
+          git add rules/security_rules.json
+          git commit -m "rules: update security_rules.json (${RULES_VER}) for #${ISSUE_NUMBER}"
+          git push origin "$BRANCH" --force
+
+          PR_URL=$(gh pr create \
+            --base main \
+            --head "$BRANCH" \
+            --title "rules(${RULES_VER}): ${SUMMARY} (#${ISSUE_NUMBER})" \
+            --body "Closes #${ISSUE_NUMBER}
+
+          ### 자동 생성된 원격 보안 규칙 업데이트
+          - **규칙 버전**: \`${RULES_VER}\`
+          - **변경 요약**: ${SUMMARY}
+          - **적용 방식**: 이 PR을 **Merge**하면 앱 재빌드 없이 모든 Mac의 MacShield가 최대 6시간 내(또는 즉시 동기화 클릭 시) 새 규칙을 자동 수신합니다.")
+
+          gh issue comment "$ISSUE_NUMBER" --body "🛠️ 원격 보안 규칙 자동 수정 PR이 생성되었습니다: ${PR_URL}
+
+          변경 내용을 확인한 뒤 **Merge**하면 모든 MacShield 앱에 자동 반영됩니다."
+
+      - name: Notify if no safe automatic rule change found
+        if: steps.apply.outputs.changed != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          SUMMARY: ${{ steps.apply.outputs.summary }}
+        run: |
+          gh issue comment "$ISSUE_NUMBER" --body "ℹ️ 자동 규칙 PR 생성 건너뜀: ${SUMMARY}"

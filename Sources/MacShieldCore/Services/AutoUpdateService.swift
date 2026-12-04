@@ -7,7 +7,7 @@ import Darwin
 public final class AutoUpdateService: Sendable {
     public static let defaultOwner = "wingcawol"
     public static let defaultRepo = "macshield"
-    public static let fallbackAppVersion = "1.2.0"
+    public static let fallbackAppVersion = "1.3.0"
 
     public let latestReleaseAPIURL: URL
 
