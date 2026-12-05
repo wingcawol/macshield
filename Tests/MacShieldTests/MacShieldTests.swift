@@ -751,4 +751,20 @@ struct MacShieldTests {
         )
         #expect(portRisk == .high)
     }
+
+    @Test("Chrome 백그라운드 업데이트 중 codesign 리소스 변경 구분 및 상위 .app 번들 경로 추출")
+    func testChromeBackgroundUpdateCodesignHandling() {
+        let helperPath = "/Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Versions/132.0/Helpers/Google Chrome Helper.app/Contents/MacOS/Google Chrome Helper"
+        #expect(CodeSignVerifier.enclosingAppBundlePath(for: helperPath) == "/Applications/Google Chrome.app")
+        #expect(CodeSignVerifier.enclosingAppBundlePath(for: "/usr/bin/python3") == nil)
+
+        // Chrome live-update resource drift should be treated as resource-only
+        let chromeUpdateErr = "/Applications/Google Chrome.app: file modified: Contents/Info.plist"
+        #expect(CodeSignVerifier.isResourceOnlyVerificationError(chromeUpdateErr))
+        #expect(CodeSignVerifier.isResourceOnlyVerificationError("resource envelope is obsolete"))
+
+        // Actual tampered executable must STILL fail as invalid
+        #expect(!CodeSignVerifier.isResourceOnlyVerificationError("main executable failed strict validation"))
+        #expect(!CodeSignVerifier.isResourceOnlyVerificationError("invalid signature (code or signature have been modified)"))
+    }
 }

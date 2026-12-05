@@ -325,6 +325,8 @@ public final class SecurityCoordinator: ObservableObject {
                 let endpoints = Array(Set(group.map(\.remoteEndpoint))).sorted().prefix(3).joined(separator: ", ")
                 let extraSuffix = group.count > 3 ? " 외 \(group.count - 3)건" : ""
                 let reasonSummary = Array(Set(group.flatMap(\.riskReasons))).joined(separator: ", ")
+                let signDetail = primary.signingAuthority.isEmpty ? primary.codeSignStatus.rawValue : "\(primary.codeSignStatus.rawValue) (\(primary.signingAuthority))"
+                let pathPart = primary.processPath.isEmpty ? "" : "\n경로: \(primary.processPath)"
 
                 let actionKind: AlertActionKind
                 if primary.isExternal && !primary.remoteAddress.isEmpty {
@@ -337,7 +339,7 @@ public final class SecurityCoordinator: ObservableObject {
                     category: .network,
                     severity: primary.riskLevel,
                     title: "의심 외부 접속 탐지: \(primary.processName) (PID \(primary.pid))",
-                    details: "\(endpoints)\(extraSuffix) — \(reasonSummary)",
+                    details: "\(endpoints)\(extraSuffix) — \(reasonSummary)\n서명: \(signDetail)\(pathPart)",
                     recommendedAction: "프로세스를 종료하거나 대상 IP를 PF 방화벽에서 차단하세요.",
                     actionKind: actionKind,
                     dedupKey: dedupKey

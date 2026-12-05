@@ -51,6 +51,14 @@ public final class NetworkMonitorService: Sendable {
             guard seenIDs.insert(uniqueKey).inserted else { continue }
 
             let execPath = CommandRunner.processPath(for: row.pid)
+            // lsof truncates process names to 9 chars (e.g. "Google Chrome" -> "Google"); use full binary name when available.
+            let displayName: String
+            if !execPath.isEmpty {
+                let baseName = URL(fileURLWithPath: execPath).lastPathComponent
+                displayName = baseName.isEmpty ? row.processName : baseName
+            } else {
+                displayName = row.processName
+            }
             let isListening = row.state.uppercased() == "LISTEN"
             let isExternal = !isListening && Self.isPublicIP(row.remoteAddress)
 
@@ -65,7 +73,7 @@ public final class NetworkMonitorService: Sendable {
             let threatIntelMatch = isExternal ? threatIntel?.matchIPDetailed(row.remoteAddress) : nil
 
             let (risk, reasons) = Self.assessRisk(
-                processName: row.processName,
+                processName: displayName,
                 processPath: execPath,
                 localAddress: row.localAddress,
                 localPort: row.localPort,
@@ -86,7 +94,7 @@ public final class NetworkMonitorService: Sendable {
             connections.append(NetworkConnection(
                 id: uniqueKey,
                 pid: row.pid,
-                processName: row.processName,
+                processName: displayName,
                 processPath: execPath,
                 user: row.user,
                 proto: row.proto,

@@ -149,11 +149,31 @@ public actor CodeSignVerifier {
                 if verifyErr.contains("not signed at all") {
                     value = (.unsigned, "미서명 바이너리")
                 } else if Self.isResourceOnlyVerificationError(verifyErr) {
-                    // Bundle resource drift (e.g. pip packages / __pycache__ inside Python.framework or Homebrew bundles)
+                    // Bundle resource drift (e.g. pip packages / __pycache__ inside Python.framework or Chrome self-update)
                     // does NOT mean the Mach-O executable itself was tampered with.
                     value = Self.classifySignature(codesignOutput: combined)
+                } else if let enclosingApp = Self.enclosingAppBundlePath(for: path), enclosingApp != path {
+                    // Live background self-update check (e.g. Google Chrome / Electron apps replacing files on disk
+                    // while an older Helper process is still running): if the top-level .app bundle on disk passes
+                    // codesign --verify with the same trusted Developer ID / Apple authority, it is NOT tampering.
+                    let appVerify = await CommandRunner.run("/usr/bin/codesign", arguments: ["--verify", enclosingApp], timeout: 5.0)
+                    if appVerify.exitCode == 0 {
+                        let appDisplay = await CommandRunner.run("/usr/bin/codesign", arguments: ["-dv", "--verbose=2", enclosingApp], timeout: 5.0)
+                        let (appStatus, appAuth) = Self.classifySignature(codesignOutput: appDisplay.stderr + "\n" + appDisplay.stdout)
+                        let (binStatus, binAuth) = Self.classifySignature(codesignOutput: combined)
+                        if appStatus.isTrusted && binStatus.isTrusted && (appAuth == binAuth || appStatus == .appleSigned) {
+                            value = (appStatus, "\(appAuth) (앱 업데이트 중)")
+                        } else {
+                            let detail = Self.compactCodesignError(verifyErr)
+                            value = (.invalid, detail.isEmpty ? "서명 변조/무결성 검증 실패" : "서명 검증 실패 (\(detail))")
+                        }
+                    } else {
+                        let detail = Self.compactCodesignError(verifyErr)
+                        value = (.invalid, detail.isEmpty ? "서명 변조/무결성 검증 실패" : "서명 검증 실패 (\(detail))")
+                    }
                 } else {
-                    value = (.invalid, "서명 변조/무결성 검증 실패")
+                    let detail = Self.compactCodesignError(verifyErr)
+                    value = (.invalid, detail.isEmpty ? "서명 변조/무결성 검증 실패" : "서명 검증 실패 (\(detail))")
                 }
             } else {
                 value = Self.classifySignature(codesignOutput: combined)
@@ -162,6 +182,31 @@ public actor CodeSignVerifier {
 
         cache[path] = value
         return value
+    }
+
+    public static func enclosingAppBundlePath(for binaryPath: String) -> String? {
+        // Return the outermost `.app` bundle path (e.g. `/Applications/Google Chrome.app`
+        // for `/Applications/Google Chrome.app/Contents/Frameworks/.../Google Chrome Helper`).
+        let parts = binaryPath.split(separator: "/", omittingEmptySubsequences: true)
+        var built = ""
+        for part in parts {
+            built += "/\(part)"
+            if part.hasSuffix(".app") {
+                return built
+            }
+        }
+        return nil
+    }
+
+    private static func compactCodesignError(_ stderr: String) -> String {
+        let firstLine = stderr
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first(where: { !$0.isEmpty }) ?? ""
+        if let colon = firstLine.range(of: ": ") {
+            return String(firstLine[colon.upperBound...].prefix(90))
+        }
+        return String(firstLine.prefix(90))
     }
 
     public static func isResourceOnlyVerificationError(_ verifyStderr: String) -> Bool {
@@ -176,6 +221,8 @@ public actor CodeSignVerifier {
         return lower.contains("sealed resource is missing or invalid") ||
             lower.contains("file added:") ||
             lower.contains("file missing:") ||
+            lower.contains("file modified:") ||
+            lower.contains("resource envelope is obsolete") ||
             lower.contains("code has no resources") ||
             lower.contains("bundle format is ambiguous") ||
             lower.contains("in subcomponent:")
