@@ -156,7 +156,11 @@ struct ReportSubmissionSheet: View {
                     NSPasteboard.general.setString(report.body, forType: .string)
                     NSWorkspace.shared.open(report.issueURL)
                     uiState.isShowingReportSheet = false
-                    coordinator.showBanner("GitHub Issues 제보 페이지를 열었습니다. 내용을 확인 후 Submit 버튼을 눌러주세요.")
+                    if report.wasTruncatedForURL {
+                        coordinator.showBanner("GitHub Issues 페이지를 열었습니다. 전체 리포트가 클립보드에 복사되었으니 본문에 ⌘+V로 붙여넣어 주세요.")
+                    } else {
+                        coordinator.showBanner("GitHub Issues 제보 페이지를 열었습니다. 내용을 확인 후 Submit 버튼을 눌러주세요.")
+                    }
                 } label: {
                     Label("GitHub Issues로 제보 열기", systemImage: "paperplane.fill")
                 }

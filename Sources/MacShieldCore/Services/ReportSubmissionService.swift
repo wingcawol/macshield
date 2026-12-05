@@ -62,7 +62,12 @@ public struct PreparedIssueReport: Sendable {
 public enum ReportSubmissionService {
     public static let defaultRepoOwner = "wingcawol"
     public static let defaultRepoName = "macshield"
-    public static let maxURLBodyCharacters = 5200
+    /// Strict limit on the final percent-encoded URL byte length.
+    /// Korean UTF-8 characters expand 9x (`%EA%B0%80`), and GitHub enforces an ~8KB URI limit
+    /// (even tighter when wrapped in a login redirect). Keeping <= 3800 ASCII bytes guarantees
+    /// GitHub never returns "Whoa there! Your request URL is too long."
+    public static let maxEncodedURLLength = 3800
+    public static let maxURLBodyCharacters = 1200
 
     /// Redacts macOS home paths (`/Users/<username>`), exact username occurrences, hostname,
     /// and private LAN IPs (`192.168.x.x`, `10.x.x.x`, `172.16-31.x.x`) while preserving
@@ -181,32 +186,73 @@ public enum ReportSubmissionService {
         let cleanSubject = subject.trimmingCharacters(in: .whitespacesAndNewlines)
         let title = cleanSubject.isEmpty
             ? "\(kind.titlePrefix) MacShield 보안 진단 리포트"
-            : "\(kind.titlePrefix) \(String(cleanSubject.prefix(80)))"
+            : "\(kind.titlePrefix) \(String(cleanSubject.prefix(60)))"
 
-        var urlBody = fullBody
-        var truncated = false
-        if urlBody.count > maxURLBodyCharacters {
-            urlBody = String(urlBody.prefix(maxURLBodyCharacters)) +
-                "\n\n---\n_(리포트가 길어 일부 생략되었습니다. 전체 리포트가 클립보드에 복사되었으므로 필요 시 붙여넣기해 주세요.)_"
-            truncated = true
+        let truncationNotice = "\n\n---\n_(URL 길이 제한으로 상세 리포트가 생략되었습니다. 전체 리포트가 클립보드에 자동 복사되었으니 여기에 ⌘+V로 붙여넣어 주세요.)_"
+
+        func makeURL(bodyText: String) -> URL {
+            var components = URLComponents()
+            components.scheme = "https"
+            components.host = "github.com"
+            components.path = "/\(owner)/\(repo)/issues/new"
+            components.queryItems = [
+                URLQueryItem(name: "labels", value: kind.githubLabels),
+                URLQueryItem(name: "title", value: title),
+                URLQueryItem(name: "body", value: bodyText)
+            ]
+            return components.url ?? URL(string: "https://github.com/\(owner)/\(repo)/issues/new")!
         }
 
-        var components = URLComponents()
-        components.scheme = "https"
-        components.host = "github.com"
-        components.path = "/\(owner)/\(repo)/issues/new"
-        components.queryItems = [
-            URLQueryItem(name: "labels", value: kind.githubLabels),
-            URLQueryItem(name: "title", value: title),
-            URLQueryItem(name: "body", value: urlBody)
-        ]
+        let initialURL = makeURL(bodyText: fullBody)
+        if initialURL.absoluteString.utf8.count <= maxEncodedURLLength {
+            return PreparedIssueReport(
+                title: title,
+                body: fullBody,
+                issueURL: initialURL,
+                wasTruncatedForURL: false
+            )
+        }
 
-        let url = components.url ?? URL(string: "https://github.com/\(owner)/\(repo)/issues/new")!
+        // Binary-search the longest character prefix whose percent-encoded URL fits within maxEncodedURLLength
+        let chars = Array(fullBody)
+        var lo = 0
+        var hi = chars.count
+        var bestCount = 0
+
+        // Reserve 80 bytes for optional closing ``` / </details> tags so final URL never exceeds maxEncodedURLLength
+        let searchBudget = maxEncodedURLLength - 80
+        while lo <= hi {
+            let mid = (lo + hi) / 2
+            let candidateBody = String(chars.prefix(mid)) + truncationNotice
+            let candidateURL = makeURL(bodyText: candidateBody)
+            if candidateURL.absoluteString.utf8.count <= searchBudget {
+                bestCount = mid
+                lo = mid + 1
+            } else {
+                hi = mid - 1
+            }
+        }
+
+        var trimmed = String(chars.prefix(bestCount))
+        // Cleanly trim back to the last newline so we don't split a Markdown line or code fence awkwardly
+        if let lastNewline = trimmed.lastIndex(of: "\n"), trimmed.distance(from: trimmed.startIndex, to: lastNewline) > bestCount / 2 {
+            trimmed = String(trimmed[..<lastNewline])
+        }
+        // Close an unclosed fenced code block if we truncated inside ```markdown
+        let fenceCount = trimmed.components(separatedBy: "```").count - 1
+        if fenceCount % 2 == 1 {
+            trimmed += "\n```"
+        }
+        if trimmed.contains("<details>") && !trimmed.contains("</details>") {
+            trimmed += "\n</details>"
+        }
+
+        let finalURL = makeURL(bodyText: trimmed + truncationNotice)
         return PreparedIssueReport(
             title: title,
             body: fullBody,
-            issueURL: url,
-            wasTruncatedForURL: truncated
+            issueURL: finalURL,
+            wasTruncatedForURL: true
         )
     }
 }

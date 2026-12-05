@@ -683,14 +683,16 @@ struct MacShieldTests {
         #expect(prepared.issueURL.absoluteString.contains("false-positive"))
         #expect(!prepared.wasTruncatedForURL)
 
-        // Long body truncation guard
-        let hugeBody = String(repeating: "A", count: ReportSubmissionService.maxURLBodyCharacters + 500)
+        // Long Korean body truncation guard (Korean expands 9x in UTF-8 percent encoding!)
+        let hugeKoreanBody = String(repeating: "한글 보안 진단 리포트 내용 테스트입니다.\n", count: 120)
         let truncated = ReportSubmissionService.buildGitHubIssueURL(
             kind: .realThreatCheck,
-            subject: "대용량 리포트",
-            fullBody: hugeBody
+            subject: "대용량 한글 리포트 테스트",
+            fullBody: hugeKoreanBody
         )
         #expect(truncated.wasTruncatedForURL)
+        #expect(truncated.issueURL.absoluteString.utf8.count <= ReportSubmissionService.maxEncodedURLLength)
+        #expect(truncated.body == hugeKoreanBody)
     }
 
     @Test("원격 보안 규칙 검증(와일드카드 차단) 및 네트워크·악성코드 엔진 동적 반영")
