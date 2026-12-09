@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "rulesVersion": "2026.12.05.1",
-  "updatedAt": "2026-12-05T00:00:00Z",
+  "rulesVersion": "2026.12.09.1",
+  "updatedAt": "2026-12-09T00:05:00Z",
   "trustedSigningVendors": [
     "Apple",
     "Software Signing",
@@ -54,9 +54,17 @@
     "/.rye/",
     "/.uv/",
     "/.poetry/",
-    "/.nix-profile/"
+    "/.nix-profile/",
+    "/.hermes/",
+    "/.pnpm-store/",
+    "/.corepack/",
+    "/.npm/",
+    "/.yarn/"
   ],
-  "trustedProcessNames": [],
+  "trustedProcessNames": [
+    "pnpm",
+    "Hermes Helper"
+  ],
   "extraSuspiciousPorts": [],
   "extraMaliciousHashes": {},
   "extraTrustedFirstPartyCIDRs": []

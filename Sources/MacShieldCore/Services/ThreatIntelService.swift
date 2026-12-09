@@ -72,6 +72,10 @@ public enum TrustedServiceIPs {
         "140.82.112.0/20", "185.199.108.0/22", "146.75.0.0/16", "151.101.0.0/16"
     ].compactMap(IPv4CIDR.init(cidrString:))
 
+    public static let telegramCIDRs: [IPv4CIDR] = [
+        "149.154.160.0/20", "91.108.4.0/22", "91.108.8.0/22", "91.108.56.0/22"
+    ].compactMap(IPv4CIDR.init(cidrString:))
+
     /// Returns a human-readable service name if the IP belongs to a well-known trusted infrastructure.
     public static func serviceName(for ip: String) -> String? {
         let lower = ip.lowercased()
@@ -87,6 +91,7 @@ public enum TrustedServiceIPs {
         if googleCloudCIDRs.contains(where: { $0.contains(ipInt) }) { return "Google Cloud" }
         if cloudflareCIDRs.contains(where: { $0.contains(ipInt) }) { return "Cloudflare" }
         if githubFastlyCIDRs.contains(where: { $0.contains(ipInt) }) { return "GitHub/Fastly" }
+        if telegramCIDRs.contains(where: { $0.contains(ipInt) }) { return "Telegram" }
         return nil
     }
 

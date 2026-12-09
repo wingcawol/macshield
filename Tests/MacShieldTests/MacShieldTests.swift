@@ -767,4 +767,75 @@ struct MacShieldTests {
         #expect(!CodeSignVerifier.isResourceOnlyVerificationError("main executable failed strict validation"))
         #expect(!CodeSignVerifier.isResourceOnlyVerificationError("invalid signature (code or signature have been modified)"))
     }
+
+    @Test("압축 트리아지 리포트가 URL 절단 없이 위험 연결·경고를 포함하고 Telegram 공식 IP를 인식")
+    @MainActor
+    func testCompactTriageReportAndTelegramRecognition() throws {
+        #expect(TrustedServiceIPs.serviceName(for: "149.154.166.110") == "Telegram")
+
+        let tempRoot = FileManager.default.temporaryDirectory.appendingPathComponent("macshield-compact-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+
+        let suiteName = "com.macshield.test.compact.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let coordinator = SecurityCoordinator(
+            networkService: NetworkMonitorService(storageDirectory: tempRoot),
+            malwareService: MalwareScannerService(storageDirectory: tempRoot),
+            threatIntelService: ThreatIntelService(storageDirectory: tempRoot),
+            externalEnginesService: ExternalEnginesService(storageDirectory: tempRoot),
+            loginItemService: LoginItemService(launchAgentsDirectory: tempRoot),
+            remoteRulesService: RemoteRulesService(storageDirectory: tempRoot),
+            storageDirectory: tempRoot,
+            userDefaults: defaults
+        )
+        coordinator.auditItems = [
+            SecurityAuditItem(id: "sip", category: "A", title: "SIP", status: .pass, currentValue: "On", recommendation: "", weight: 20),
+            SecurityAuditItem(id: "filevault", category: "B", title: "FileVault", status: .warning, currentValue: "Off", recommendation: "", weight: 15)
+        ]
+        coordinator.connections = [
+            NetworkConnection(
+                id: "1",
+                pid: 1016,
+                processName: "python3.14",
+                processPath: "/Users/minsu/.hermes/tools/bin/python3.14",
+                user: "minsu",
+                proto: "TCP",
+                localAddress: "192.168.0.10",
+                localPort: "55000",
+                remoteAddress: "149.154.166.110",
+                remotePort: "443",
+                state: "ESTABLISHED",
+                isExternal: true,
+                isListening: false,
+                codeSignStatus: .adHocSigned,
+                signingAuthority: "Ad-Hoc",
+                riskLevel: .high,
+                riskReasons: ["테스트 사유"]
+            )
+        ]
+
+        let compact = coordinator.generateCompactTriageReport()
+        #expect(compact.contains("SIP:OK | FILEVAULT:WARN"))
+        #expect(compact.contains("python3.14"))
+        #expect(compact.contains("149.154.166.110:443"))
+
+        let body = ReportSubmissionService.buildIssueBody(
+            kind: .falsePositive,
+            userNote: "",
+            focusedSummary: nil,
+            diagnosticReport: compact,
+            appVersion: "1.3.3",
+            maskPII: true
+        )
+        let prepared = ReportSubmissionService.buildGitHubIssueURL(
+            kind: .falsePositive,
+            subject: "",
+            fullBody: body
+        )
+        #expect(!prepared.wasTruncatedForURL)
+        #expect(prepared.issueURL.absoluteString.utf8.count <= ReportSubmissionService.maxEncodedURLLength)
+    }
 }

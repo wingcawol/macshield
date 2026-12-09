@@ -11,7 +11,7 @@ struct ReportSubmissionSheet: View {
             kind: uiState.reportKind,
             userNote: uiState.reportUserNote,
             focusedSummary: uiState.reportFocusedSummary,
-            diagnosticReport: coordinator.generateMarkdownReport(),
+            diagnosticReport: coordinator.generateCompactTriageReport(),
             appVersion: coordinator.currentAppVersion,
             maskPII: uiState.reportMaskPII
         )

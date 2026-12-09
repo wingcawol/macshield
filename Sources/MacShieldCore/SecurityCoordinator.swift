@@ -990,6 +990,63 @@ public final class SecurityCoordinator: ObservableObject {
 
     // MARK: - Report Export
 
+    /// Compact, triage-first report optimized for GitHub Issue URL submission:
+    /// puts risky connections, unresolved alerts, and suspicious persistence FIRST,
+    /// and compresses system posture into a single ASCII-lean line so nothing critical gets truncated.
+    public func generateCompactTriageReport() -> String {
+        let df = DateFormatter()
+        df.dateFormat = "yyyy-MM-dd HH:mm"
+        let now = df.string(from: Date())
+
+        let postureSummary = auditItems.map { item -> String in
+            let tag: String
+            switch item.status {
+            case .pass: tag = "OK"
+            case .warning: tag = "WARN"
+            case .fail: tag = "FAIL"
+            case .unknown: tag = "?"
+            }
+            return "\(item.id.uppercased()):\(tag)"
+        }.joined(separator: " | ")
+
+        var md = """
+        Score: \(securityScore)/100 | Mode: \(settings.responseMode.rawValue) | Ext: \(externalConnectionCount) (Risky: \(riskyConnectionCount)) | Unresolved: \(unresolvedAlerts.count) | Time: \(now)
+        Audit: \(postureSummary.isEmpty ? "N/A" : postureSummary)
+        """
+
+        let riskyConns = connections.filter { $0.riskLevel >= .medium }
+        md += "\n\n[Risky Connections (\(riskyConns.count))]"
+        if riskyConns.isEmpty {
+            md += "\n- None"
+        } else {
+            for c in riskyConns.prefix(8) {
+                let signInfo = c.signingAuthority.isEmpty ? c.codeSignStatus.rawValue : "\(c.codeSignStatus.rawValue)/\(c.signingAuthority)"
+                md += "\n- [\(c.riskLevel.rawValue)] \(c.processName) (PID \(c.pid), \(signInfo)) -> \(c.remoteEndpoint) | \(c.processPath) | \(c.riskReasons.joined(separator: "; "))"
+            }
+        }
+
+        let unresolved = unresolvedAlerts
+        md += "\n\n[Unresolved Alerts (\(unresolved.count))]"
+        if unresolved.isEmpty {
+            md += "\n- None"
+        } else {
+            for a in unresolved.prefix(8) {
+                let compactDetails = a.details.replacingOccurrences(of: "\n", with: " | ")
+                md += "\n- [\(a.severity.rawValue)] \(a.title) (x\(a.occurrenceCount)) — \(compactDetails.prefix(180))"
+            }
+        }
+
+        let riskyPersist = persistenceItems.filter { $0.riskLevel >= .medium }
+        if !riskyPersist.isEmpty {
+            md += "\n\n[Suspicious Persistence (\(riskyPersist.count))]"
+            for p in riskyPersist.prefix(5) {
+                md += "\n- [\(p.riskLevel.rawValue)] \(p.label): \(p.riskReasons.joined(separator: "; "))"
+            }
+        }
+
+        return md
+    }
+
     public func generateMarkdownReport() -> String {
         let df = DateFormatter()
         df.dateFormat = "yyyy-MM-dd HH:mm:ss"
