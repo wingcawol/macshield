@@ -441,6 +441,18 @@ struct SettingsView: View {
                             coordinator.updateSettings { $0.trustedIPs.removeAll { $0 == item } }
                         }
                     }
+
+                    if !coordinator.settings.trustedPersistenceLabels.isEmpty {
+                        Divider()
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("신뢰한 시작 프로그램 (LaunchAgents / Daemons)")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                            FlowListRow(items: coordinator.settings.trustedPersistenceLabels) { item in
+                                coordinator.untrustPersistenceLabel(item)
+                            }
+                        }
+                    }
                 }
             }
             .padding(20)

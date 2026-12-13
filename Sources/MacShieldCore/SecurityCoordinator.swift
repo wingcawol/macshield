@@ -399,8 +399,9 @@ public final class SecurityCoordinator: ObservableObject {
         isRefreshingAudit = true
         defer { isRefreshingAudit = false }
 
+        let trustedLabels = Set(settings.trustedPersistenceLabels)
         async let audit = auditService.runSystemAudit()
-        async let persist = auditService.scanPersistence()
+        async let persist = auditService.scanPersistence(trustedLabels: trustedLabels)
 
         self.auditItems = await audit
         self.persistenceItems = await persist
@@ -499,19 +500,43 @@ public final class SecurityCoordinator: ObservableObject {
 
     private func handlePersistenceChange(_ urls: [URL], domainName: String) async {
         await refreshAuditAndPersistence()
+        let trustedLabels = Set(settings.trustedPersistenceLabels)
+
         for url in urls where url.pathExtension == "plist" {
             if url.lastPathComponent == "\(LoginItemService.agentLabel).plist" { continue }
             let key = "persist-\(url.path)"
             let matched = persistenceItems.first(where: { $0.path == url.path })
+
+            // Suppress noisy alerts for verified safe LaunchAgents:
+            // - Homebrew official services (sh.brew.* / homebrew.mxcl.* running /opt/homebrew/ or /usr/local/)
+            // - User-trusted persistence labels
+            // - Trusted signed binaries with zero risk flags (.info)
+            if let item = matched, item.riskLevel == .info {
+                let firstExec = item.program.split(separator: " ", maxSplits: 1).first.map(String.init) ?? ""
+                let isBrew = IntrusionAuditService.isSafeHomebrewService(label: item.label, executable: firstExec)
+                let isTrusted = trustedLabels.contains(item.label) || item.codeSignStatus.isTrusted
+                if isBrew || isTrusted {
+                    continue
+                }
+            }
+
             let severity: ThreatSeverity = max(.medium, matched?.riskLevel ?? .medium)
-            let reason = matched?.riskReasons.joined(separator: ", ") ?? "새로운 자동 실행 항목(.plist)이 시스템에 등록되었습니다."
+            let nonEmptyReasons = matched?.riskReasons.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } ?? []
+            let reason: String
+            if !nonEmptyReasons.isEmpty {
+                reason = nonEmptyReasons.joined(separator: ", ")
+            } else if let prog = matched?.program, !prog.isEmpty {
+                reason = "새로운 자동 실행 항목(.plist)이 시스템에 등록되었습니다 (실행: \(prog))"
+            } else {
+                reason = "새로운 자동 실행 항목(.plist)이 시스템에 등록되었습니다."
+            }
 
             await dispatchThreatAlert(
                 category: .intrusion,
                 severity: severity,
                 title: "새 시작 프로그램 등록 감지 (\(domainName))",
                 details: "파일: \(url.lastPathComponent)\n상세: \(reason)",
-                recommendedAction: "본인이 설치한 앱이 아니라면 해킹·침투 진단 탭에서 즉시 비활성화하세요.",
+                recommendedAction: "본인이 설치한 앱이 아니라면 해킹·침투 진단 탭에서 비활성화하거나, 직접 등록한 항목이라면 '신뢰'로 표시하세요.",
                 actionKind: .inspectPersistence(url.path),
                 dedupKey: key
             )
@@ -753,6 +778,30 @@ public final class SecurityCoordinator: ObservableObject {
         if ok {
             await refreshAuditAndPersistence()
         }
+    }
+
+    public func trustPersistenceLabel(_ label: String) {
+        let trimmed = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        if !settings.trustedPersistenceLabels.contains(trimmed) {
+            updateSettings { $0.trustedPersistenceLabels.append(trimmed) }
+        }
+        var changed = false
+        for idx in alerts.indices where !alerts[idx].isResolved &&
+            (alerts[idx].details.contains(trimmed) || alerts[idx].dedupKey?.contains(trimmed) == true) {
+            alerts[idx].isResolved = true
+            alerts[idx].actionTaken = "신뢰 시작 프로그램(\(trimmed))으로 등록되어 해결 처리됨"
+            changed = true
+        }
+        if changed { savePersistedAlerts() }
+        showBanner("\(trimmed) 항목을 신뢰하는 시작 프로그램으로 등록했습니다.")
+        Task { await refreshAuditAndPersistence() }
+    }
+
+    public func untrustPersistenceLabel(_ label: String) {
+        updateSettings { $0.trustedPersistenceLabels.removeAll { $0 == label } }
+        showBanner("\(label) 시작 프로그램 신뢰를 해제했습니다.")
+        Task { await refreshAuditAndPersistence() }
     }
 
     public func trustProcess(_ name: String) {

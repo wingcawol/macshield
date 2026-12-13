@@ -171,12 +171,31 @@ struct IntrusionAuditView: View {
                             Spacer()
 
                             if item.domain == .userLaunchAgent || item.domain == .globalLaunchAgent || item.domain == .globalLaunchDaemon {
-                                Button("비활성화") {
-                                    Task { await coordinator.disablePersistence(item) }
+                                let isTrusted = coordinator.settings.trustedPersistenceLabels.contains(item.label)
+                                HStack(spacing: 6) {
+                                    if isTrusted {
+                                        Button("신뢰 해제") {
+                                            coordinator.untrustPersistenceLabel(item.label)
+                                        }
+                                        .buttonStyle(.bordered)
+                                        .tint(.secondary)
+                                        .controlSize(.small)
+                                    } else if item.riskLevel >= .low && item.riskLevel < .critical {
+                                        Button("신뢰") {
+                                            coordinator.trustPersistenceLabel(item.label)
+                                        }
+                                        .buttonStyle(.bordered)
+                                        .tint(.green)
+                                        .controlSize(.small)
+                                    }
+
+                                    Button("비활성화") {
+                                        Task { await coordinator.disablePersistence(item) }
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .tint(item.riskLevel >= .medium ? .red : .primary)
+                                    .controlSize(.small)
                                 }
-                                .buttonStyle(.bordered)
-                                .tint(item.riskLevel >= .medium ? .red : .primary)
-                                .controlSize(.small)
                             }
                         }
                         .padding(11)

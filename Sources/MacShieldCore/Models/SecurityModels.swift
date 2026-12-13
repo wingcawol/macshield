@@ -645,6 +645,7 @@ public struct ShieldSettings: Codable, Sendable {
     public var networkPollIntervalSeconds: Int
     public var trustedProcessNames: [String]
     public var trustedIPs: [String]
+    public var trustedPersistenceLabels: [String]
 
     public init(
         responseMode: ResponseMode = .askBeforeAction,
@@ -659,7 +660,8 @@ public struct ShieldSettings: Codable, Sendable {
         autoCheckUpdates: Bool = true,
         networkPollIntervalSeconds: Int = 8,
         trustedProcessNames: [String] = [],
-        trustedIPs: [String] = []
+        trustedIPs: [String] = [],
+        trustedPersistenceLabels: [String] = []
     ) {
         self.responseMode = responseMode
         self.realtimeProtectionEnabled = realtimeProtectionEnabled
@@ -674,13 +676,15 @@ public struct ShieldSettings: Codable, Sendable {
         self.networkPollIntervalSeconds = networkPollIntervalSeconds
         self.trustedProcessNames = trustedProcessNames
         self.trustedIPs = trustedIPs
+        self.trustedPersistenceLabels = trustedPersistenceLabels
     }
 
     private enum CodingKeys: String, CodingKey {
         case responseMode, realtimeProtectionEnabled, monitorNetworkEnabled,
              monitorPersistenceEnabled, monitorDownloadsEnabled, monitorVolumesEnabled,
              clipboardGuardEnabled, notificationsEnabled, autoSyncThreatIntel,
-             autoCheckUpdates, networkPollIntervalSeconds, trustedProcessNames, trustedIPs
+             autoCheckUpdates, networkPollIntervalSeconds, trustedProcessNames, trustedIPs,
+             trustedPersistenceLabels
     }
 
     public init(from decoder: Decoder) throws {
@@ -698,5 +702,6 @@ public struct ShieldSettings: Codable, Sendable {
         self.networkPollIntervalSeconds = try c.decodeIfPresent(Int.self, forKey: .networkPollIntervalSeconds) ?? 8
         self.trustedProcessNames = try c.decodeIfPresent([String].self, forKey: .trustedProcessNames) ?? []
         self.trustedIPs = try c.decodeIfPresent([String].self, forKey: .trustedIPs) ?? []
+        self.trustedPersistenceLabels = try c.decodeIfPresent([String].self, forKey: .trustedPersistenceLabels) ?? []
     }
 }

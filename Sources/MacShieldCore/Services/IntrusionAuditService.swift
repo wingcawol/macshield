@@ -371,7 +371,7 @@ public final class IntrusionAuditService: Sendable {
 
     // MARK: - Persistence & Backdoor Scanner
 
-    public func scanPersistence() async -> [PersistenceItem] {
+    public func scanPersistence(trustedLabels: Set<String> = []) async -> [PersistenceItem] {
         var items: [PersistenceItem] = []
 
         let home = FileManager.default.homeDirectoryForCurrentUser.path
@@ -385,7 +385,7 @@ public final class IntrusionAuditService: Sendable {
             guard let entries = try? FileManager.default.contentsOfDirectory(atPath: dir) else { continue }
             for file in entries where file.hasSuffix(".plist") {
                 let fullPath = "\(dir)/\(file)"
-                if let item = await inspectLaunchPlist(at: fullPath, domain: domain) {
+                if let item = await inspectLaunchPlist(at: fullPath, domain: domain, trustedLabels: trustedLabels) {
                     items.append(item)
                 }
             }
@@ -415,7 +415,7 @@ public final class IntrusionAuditService: Sendable {
         }
     }
 
-    private func inspectLaunchPlist(at path: String, domain: PersistenceDomain) async -> PersistenceItem? {
+    private func inspectLaunchPlist(at path: String, domain: PersistenceDomain, trustedLabels: Set<String> = []) async -> PersistenceItem? {
         guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
               let raw = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil),
               let dict = raw as? [String: Any] else {
@@ -429,21 +429,42 @@ public final class IntrusionAuditService: Sendable {
         let fullCommand = programArgs.isEmpty ? executable : programArgs.joined(separator: " ")
         let runAtLoad = (dict["RunAtLoad"] as? Bool) ?? false
         let keepAlive = (dict["KeepAlive"] as? Bool) ?? (dict["KeepAlive"] != nil)
+        let executableExists = !executable.isEmpty && FileManager.default.fileExists(atPath: executable)
 
         let signInfo: (CodeSignStatus, String)
-        if !executable.isEmpty && FileManager.default.fileExists(atPath: executable) {
+        if executableExists {
             signInfo = await CodeSignVerifier.shared.verify(path: executable)
         } else {
             signInfo = (.unknown, "")
         }
 
+        // If the target executable is unsigned (or a shell script passed to /bin/sh or /bin/bash),
+        // inspect the script file content directly so benign personal scripts aren't falsely flagged
+        // while malicious scripts inside LaunchAgents are elevated to critical.
+        var isPlainTextScript = false
+        var scriptMaliciousFindings: [String] = []
+        if executableExists && signInfo.0 == .unsigned {
+            let inspection = Self.inspectScriptFile(at: executable)
+            isPlainTextScript = inspection.isPlainTextScript
+            scriptMaliciousFindings = inspection.maliciousFindings
+        } else if programArgs.count >= 2 && ["/bin/sh", "/bin/bash", "/bin/zsh", "/usr/bin/env"].contains(executable) {
+            if let scriptArg = programArgs.dropFirst().first(where: { $0.hasPrefix("/") && FileManager.default.fileExists(atPath: $0) }) {
+                let inspection = Self.inspectScriptFile(at: scriptArg)
+                scriptMaliciousFindings = inspection.maliciousFindings
+            }
+        }
+
+        let isTrusted = trustedLabels.contains(label)
         let (risk, reasons) = Self.evaluatePersistenceRisk(
             label: label,
             executable: executable,
             fullCommand: fullCommand,
-            executableExists: !executable.isEmpty && FileManager.default.fileExists(atPath: executable),
+            executableExists: executableExists,
             codeSignStatus: signInfo.0,
-            keepAlive: keepAlive
+            keepAlive: keepAlive,
+            isPlainTextScript: isPlainTextScript,
+            scriptMaliciousFindings: scriptMaliciousFindings,
+            isTrustedLabel: isTrusted
         )
 
         return PersistenceItem(
@@ -460,13 +481,84 @@ public final class IntrusionAuditService: Sendable {
         )
     }
 
+    public static func isSafeHomebrewService(label: String, executable: String) -> Bool {
+        let lowerLabel = label.lowercased()
+        let lowerExec = executable.lowercased()
+        let isBrewLabel = lowerLabel.hasPrefix("homebrew.mxcl.") || lowerLabel.hasPrefix("sh.brew.")
+        let isBrewExec = lowerExec.hasPrefix("/opt/homebrew/") || lowerExec.hasPrefix("/usr/local/")
+        return isBrewLabel && isBrewExec
+    }
+
+    public static func inspectScriptFile(at path: String) -> (isPlainTextScript: Bool, maliciousFindings: [String]) {
+        let url = URL(fileURLWithPath: path)
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: path),
+              let fileType = attrs[.type] as? FileAttributeType,
+              fileType == .typeRegular || fileType == .typeSymbolicLink,
+              let size = attrs[.size] as? Int64,
+              size > 0 && size <= 262_144 else {
+            return (false, [])
+        }
+        guard let data = try? Data(contentsOf: url), !data.isEmpty else {
+            return (false, [])
+        }
+        // Reject Mach-O binaries (magic bytes) and binary files containing NUL bytes
+        if data.count >= 4 {
+            let b0 = data[0], b1 = data[1], b2 = data[2], b3 = data[3]
+            let isMachO = (b0 == 0xCF && b1 == 0xFA && b2 == 0xED && b3 == 0xFE)
+                || (b0 == 0xCE && b1 == 0xFA && b2 == 0xED && b3 == 0xFE)
+                || (b0 == 0xCA && b1 == 0xFE && b2 == 0xBA && b3 == 0xBE)
+                || (b0 == 0xFE && b1 == 0xED && b2 == 0xFA && b3 == 0xCF)
+            if isMachO { return (false, []) }
+        }
+        if data.prefix(4096).contains(0) {
+            return (false, [])
+        }
+        guard let text = String(data: data, encoding: .utf8) else {
+            return (false, [])
+        }
+
+        let ext = url.pathExtension.lowercased()
+        let scriptExtensions: Set<String> = ["sh", "zsh", "bash", "py", "rb", "pl", "js", "mjs", "ts", "command"]
+        let hasShebang = text.hasPrefix("#!")
+        guard hasShebang || scriptExtensions.contains(ext) else {
+            return (false, [])
+        }
+
+        let lower = text.lowercased()
+        var findings: [String] = []
+        if (lower.contains("curl ") || lower.contains("wget ")) &&
+            (lower.contains("| sh") || lower.contains("| bash") || lower.contains("| zsh") || lower.contains("|sh")) {
+            findings.append("원격 스크립트 파이프 실행(curl/wget | sh)")
+        }
+        if lower.contains("base64") && (lower.contains("-d") || lower.contains("--decode")) &&
+            (lower.contains("| sh") || lower.contains("| bash") || lower.contains("| zsh") || lower.contains("eval ")) {
+            findings.append("Base64 난독화 페이로드 실행")
+        }
+        if lower.contains("/dev/tcp/") || lower.contains("nc -e") || lower.contains("ncat -e") {
+            findings.append("리버스 셸 명령")
+        }
+        if lower.contains("osascript") && lower.contains("display dialog") && lower.contains("hidden answer") {
+            findings.append("가짜 비밀번호 입력창 탈취")
+        }
+        if lower.contains("dyld_insert_libraries") {
+            findings.append("DYLD 라이브러리 인젝션")
+        }
+        if lower.contains("chrome safe storage") || lower.contains("notestore.sqlite") || lower.contains("find-generic-password") {
+            findings.append("키체인·브라우저 자격증명 탈취 시도")
+        }
+        return (true, findings)
+    }
+
     public static func evaluatePersistenceRisk(
         label: String,
         executable: String,
         fullCommand: String,
         executableExists: Bool,
         codeSignStatus: CodeSignStatus,
-        keepAlive: Bool
+        keepAlive: Bool,
+        isPlainTextScript: Bool = false,
+        scriptMaliciousFindings: [String] = [],
+        isTrustedLabel: Bool = false
     ) -> (ThreatSeverity, [String]) {
         var severity: ThreatSeverity = .info
         var reasons: [String] = []
@@ -484,7 +576,11 @@ public final class IntrusionAuditService: Sendable {
             return (.info, ["MacShield 로그인 자동 실행 항목"])
         }
 
-        // High-confidence malicious persistence patterns
+        // High-confidence malicious persistence patterns (command line & script body)
+        if !scriptMaliciousFindings.isEmpty {
+            elevate(.critical, reason: "실행 스크립트 내부에서 악성 명령 패턴 감지: \(scriptMaliciousFindings.joined(separator: ", "))")
+        }
+
         if (lowerCmd.contains("curl ") || lowerCmd.contains("wget ")) &&
             (lowerCmd.contains("| sh") || lowerCmd.contains("| bash") || lowerCmd.contains("| zsh") || lowerCmd.contains("|sh")) {
             elevate(.critical, reason: "외부 스크립트를 다운로드해 즉시 실행하는 백도어 패턴 감지")
@@ -498,12 +594,19 @@ public final class IntrusionAuditService: Sendable {
             elevate(.critical, reason: "리버스 셸 또는 자격증명 탈취 명령이 자동 실행에 등록됨")
         }
 
-        if lowerExec.hasPrefix("/tmp/") || lowerExec.hasPrefix("/private/tmp/") || lowerExec.hasPrefix("/var/tmp/") ||
-            lowerExec.hasPrefix("/users/shared/") || lowerExec.contains("/downloads/") {
+        // User-trusted persistence label bypasses lower-severity warnings unless critical malware is found
+        if isTrustedLabel && severity < .critical {
+            return (.info, ["사용자가 신뢰한 시작 프로그램"])
+        }
+
+        let isRiskyPath = lowerExec.hasPrefix("/tmp/") || lowerExec.hasPrefix("/private/tmp/") || lowerExec.hasPrefix("/var/tmp/") ||
+            lowerExec.hasPrefix("/users/shared/") || lowerExec.contains("/downloads/")
+        if isRiskyPath {
             elevate(.high, reason: "임시/공용/다운로드 경로의 파일이 시작 프로그램으로 등록됨")
         }
 
-        if lowerExec.contains("/.") && !lowerExec.contains("/.local/") && !lowerExec.contains("/.cargo/") {
+        let isHiddenPath = lowerExec.contains("/.") && !lowerExec.contains("/.local/") && !lowerExec.contains("/.cargo/")
+        if isHiddenPath {
             if !codeSignStatus.isTrusted {
                 elevate(.high, reason: "숨김 경로의 미검증 바이너리가 지속성 항목으로 등록됨")
             }
@@ -512,11 +615,19 @@ public final class IntrusionAuditService: Sendable {
         if codeSignStatus == .invalid {
             elevate(.critical, reason: "실행 바이너리의 코드 서명이 손상되거나 변조됨")
         } else if codeSignStatus == .unsigned && !executable.isEmpty && !lowerExec.hasPrefix("/opt/homebrew/") && !lowerExec.hasPrefix("/usr/local/") {
-            elevate(keepAlive ? .high : .medium, reason: "미서명 바이너리가 자동 실행됨")
+            if isPlainTextScript && !isRiskyPath && !isHiddenPath && scriptMaliciousFindings.isEmpty {
+                elevate(.low, reason: "사용자 로컬 스크립트 자동 실행 (서명 불가 텍스트 파일 · 내부 악성 명령 없음)")
+            } else {
+                elevate(keepAlive ? .high : .medium, reason: "미서명 바이너리가 자동 실행됨")
+            }
         }
 
         if !executable.isEmpty && !executableExists && !executable.hasPrefix("/bin/") && !executable.hasPrefix("/usr/") {
             elevate(.low, reason: "지정된 실행 파일이 존재하지 않음 (잔여 항목)")
+        }
+
+        if severity == .info && isSafeHomebrewService(label: label, executable: executable) {
+            return (.info, ["Homebrew 공식 백그라운드 서비스"])
         }
 
         return (severity, reasons)

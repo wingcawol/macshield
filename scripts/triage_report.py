@@ -138,6 +138,12 @@ def analyze_issue(title: str, body: str) -> str:
     if re.search(r"\b(142\.250\.|142\.251\.|172\.217\.|64\.233\.|17\.\d+\.\d+\.\d+)", combined):
         false_positive_notes.append("Google 또는 Apple 공식 IP 대역 통신으로 확인됩니다 (`v1.0.1+`에서 영구 보호됨).")
 
+    if re.search(r"(?:sh\.brew\.|homebrew\.mxcl\.)[A-Za-z0-9._-]+\.plist", combined, re.IGNORECASE):
+        false_positive_notes.append("Homebrew 공식 백그라운드 서비스(`sh.brew.*` / `homebrew.mxcl.*`) LaunchAgent 등록으로 확인됩니다 (`v1.4.1+`에서 정상 서비스 알림 제외).")
+
+    if "미서명 바이너리가 자동 실행됨" in combined and re.search(r"\.sh\b|watchdog|backup|com\.<user>\.", combined, re.IGNORECASE):
+        false_positive_notes.append("사용자가 직접 작성한 로컬 셸/자동화 스크립트 LaunchAgent는 코드 서명이 불가능해 `미서명`으로 표시될 수 있습니다 (`v1.4.1+`에서 스크립트 내용 안전 검사 및 원클릭 `신뢰` 버튼 지원).")
+
     if "EICAR" in combined:
         false_positive_notes.append("`EICAR`는 백신 동작 확인용 무해한 표준 테스트 파일입니다.")
 
