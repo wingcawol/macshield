@@ -31,6 +31,7 @@ public final class SecurityCoordinator: ObservableObject {
     @Published public var isAutoStartEnabled: Bool = false
     @Published public var updateStatus: UpdateStatus = .idle
     @Published public var remoteRulesSummary: RemoteRulesSummary = RemoteRulesSummary()
+    @Published public var performanceMetrics: EnginePerformanceMetrics = EnginePerformanceMetrics()
 
     @Published public var isRefreshingNetwork: Bool = false
     @Published public var isRefreshingAudit: Bool = false
@@ -99,6 +100,11 @@ public final class SecurityCoordinator: ObservableObject {
         self.threatIntelSummary = threatIntelService.currentSummary()
         self.remoteRulesSummary = remoteRulesService.currentSummary()
         self.isAutoStartEnabled = loginItemService.isAutoStartEnabled()
+        self.performanceMetrics = EnginePerformanceMetrics(
+            residentMemoryMB: NativeProcessScanner.currentProcessResidentMemoryMB(),
+            scanCacheEntryCount: malwareService.scanCacheEntryCount(),
+            remoteYaraSyncedAt: externalEnginesService.lastRemoteYaraSyncDate()
+        )
         self.alerts = Self.deduplicateAlerts(loadPersistedAlerts())
 
         NotificationService.shared.requestAuthorizationIfPossible()
@@ -336,6 +342,7 @@ public final class SecurityCoordinator: ObservableObject {
         isRefreshingNetwork = true
         defer { isRefreshingNetwork = false }
 
+        let started = CFAbsoluteTimeGetCurrent()
         let trustedProcs = Set(settings.trustedProcessNames)
         let trustedIPSet = Set(settings.trustedIPs)
         let activeRemoteRules = remoteRulesService.currentRules()
@@ -350,6 +357,9 @@ public final class SecurityCoordinator: ObservableObject {
 
         let scanned = await conns
         let fwStatus = await fw
+        let elapsedMs = (CFAbsoluteTimeGetCurrent() - started) * 1000.0
+        self.performanceMetrics.lastNetworkScanMs = elapsedMs
+        self.performanceMetrics.residentMemoryMB = NativeProcessScanner.currentProcessResidentMemoryMB()
 
         // Diff check to avoid redundant SwiftUI view invalidations when nothing changed
         if self.connections != scanned {
@@ -408,6 +418,7 @@ public final class SecurityCoordinator: ObservableObject {
         isRefreshingAudit = true
         defer { isRefreshingAudit = false }
 
+        let started = CFAbsoluteTimeGetCurrent()
         let trustedLabels = Set(settings.trustedPersistenceLabels)
         let activeRules = remoteRulesService.currentRules()
         async let audit = auditService.runSystemAudit()
@@ -415,10 +426,13 @@ public final class SecurityCoordinator: ObservableObject {
 
         self.auditItems = await audit
         self.persistenceItems = await persist
+        self.performanceMetrics.lastAuditScanMs = (CFAbsoluteTimeGetCurrent() - started) * 1000.0
+        self.performanceMetrics.scanCacheEntryCount = malwareService.scanCacheEntryCount()
         self.lastRefreshTime = Date()
     }
 
     public func refreshSuspiciousProcesses(triggerRealtimeAlerts: Bool = false) async {
+        let started = CFAbsoluteTimeGetCurrent()
         let trustedProcs = Set(settings.trustedProcessNames)
         let externalPIDs = Set(connections.filter(\.isExternal).map(\.pid))
         let activeRules = remoteRulesService.currentRules()
@@ -427,6 +441,8 @@ public final class SecurityCoordinator: ObservableObject {
             externalActivePIDs: externalPIDs,
             remoteRules: activeRules
         )
+        self.performanceMetrics.lastProcessScanMs = (CFAbsoluteTimeGetCurrent() - started) * 1000.0
+        self.performanceMetrics.residentMemoryMB = NativeProcessScanner.currentProcessResidentMemoryMB()
         if self.suspiciousProcesses != found {
             self.suspiciousProcesses = found
         }
@@ -1110,6 +1126,7 @@ public final class SecurityCoordinator: ObservableObject {
 
     public func clearMalwareScanCache() {
         malwareService.clearScanCache()
+        performanceMetrics.scanCacheEntryCount = 0
         showBanner("파일 검사 캐시를 초기화했습니다. 다음 검사 시 모든 파일을 새로 해시 검증합니다.")
     }
 
@@ -1216,13 +1233,21 @@ public final class SecurityCoordinator: ObservableObject {
         isSyncingRemoteRules = true
         defer { isSyncingRemoteRules = false }
 
-        let summary = await remoteRulesService.syncRules()
+        async let rulesTask = remoteRulesService.syncRules()
+        async let yaraTask = externalEnginesService.syncRemoteYaraRules()
+        let summary = await rulesTask
+        let (yaraOK, _) = await yaraTask
         remoteRulesSummary = summary
+        if yaraOK {
+            performanceMetrics.remoteYaraSyncedAt = externalEnginesService.lastRemoteYaraSyncDate()
+            externalEnginesStatus = externalEnginesService.detectStatus()
+        }
         if !silent {
             if let err = summary.lastError {
                 showBanner(err)
             } else {
-                showBanner("원격 보안 규칙(\(summary.rulesVersion)) 동기화 완료: 신뢰 벤더 \(summary.vendorCount)개 · 개발 경로 \(summary.devPathCount)개")
+                let yaraNote = yaraOK ? " · 원격 YARA 룰 최신화" : ""
+                showBanner("원격 보안 규칙(\(summary.rulesVersion)) 동기화 완료: 신뢰 벤더 \(summary.vendorCount)개 · 개발 경로 \(summary.devPathCount)개\(yaraNote)")
             }
         }
         await refreshNetwork(triggerRealtimeAlerts: false)

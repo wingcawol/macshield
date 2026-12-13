@@ -876,6 +876,20 @@ public final class IntrusionAuditService: Sendable {
         externalActivePIDs: Set<Int32> = [],
         remoteRules: RemoteSecurityRules? = nil
     ) async -> [SuspiciousProcess] {
+        let nativeRecords = await Task.detached(priority: .utility) {
+            NativeProcessScanner.listAllProcesses()
+        }.value
+
+        if !nativeRecords.isEmpty {
+            return Self.analyzeNativeProcesses(
+                nativeRecords,
+                trustedProcesses: trustedProcesses,
+                externalActivePIDs: externalActivePIDs,
+                remoteRules: remoteRules
+            )
+        }
+
+        // Automatic fallback to `/bin/ps` if native enumeration is restricted
         let res = await CommandRunner.run("/bin/ps", arguments: ["-axo", "pid=,ppid=,user=,%cpu=,comm=,args="], timeout: 8.0)
         guard !res.stdout.isEmpty else { return [] }
         return Self.analyzeProcessList(
@@ -885,6 +899,52 @@ public final class IntrusionAuditService: Sendable {
             remoteRules: remoteRules,
             checkLiveQuarantine: true
         )
+    }
+
+    public static func analyzeNativeProcesses(
+        _ records: [NativeProcessRecord],
+        trustedProcesses: Set<String> = [],
+        externalActivePIDs: Set<Int32> = [],
+        remoteRules: RemoteSecurityRules? = nil
+    ) -> [SuspiciousProcess] {
+        var suspicious: [SuspiciousProcess] = []
+        let myPID = getpid()
+
+        for rec in records where rec.pid != myPID {
+            let effectivePath = rec.executablePath.isEmpty ? rec.name : rec.executablePath
+            let lowerEff = effectivePath.lowercased()
+            let isTempPath = lowerEff.hasPrefix("/tmp/") || lowerEff.hasPrefix("/private/tmp/") ||
+                lowerEff.hasPrefix("/var/tmp/") || lowerEff.hasPrefix("/users/shared/")
+            let quarantineFlag: Bool? = (isTempPath && FileManager.default.fileExists(atPath: effectivePath))
+                ? CommandRunner.hasQuarantineAttribute(path: effectivePath)
+                : nil
+
+            let (risk, reasons) = evaluateProcessRisk(
+                name: rec.name,
+                execPath: rec.executablePath,
+                commandLine: rec.commandLine,
+                cpuPercent: 0.0,
+                hasQuarantine: quarantineFlag,
+                hasExternalNetwork: externalActivePIDs.contains(rec.pid),
+                trustedProcesses: trustedProcesses,
+                remoteRules: remoteRules
+            )
+            if risk >= .medium {
+                suspicious.append(SuspiciousProcess(
+                    pid: rec.pid,
+                    ppid: rec.ppid,
+                    user: rec.user,
+                    cpuPercent: 0.0,
+                    name: rec.name,
+                    executablePath: effectivePath,
+                    commandLine: rec.commandLine,
+                    riskLevel: risk,
+                    riskReasons: reasons
+                ))
+            }
+        }
+
+        return suspicious.sorted { $0.riskLevel > $1.riskLevel }
     }
 
     public static func analyzeProcessList(

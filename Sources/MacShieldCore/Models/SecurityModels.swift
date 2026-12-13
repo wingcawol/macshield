@@ -586,6 +586,31 @@ public struct ExternalEnginesStatus: Sendable {
     public var isYaraInstalled: Bool { yaraPath != nil }
 }
 
+public struct EnginePerformanceMetrics: Equatable, Sendable {
+    public var lastNetworkScanMs: Double
+    public var lastProcessScanMs: Double
+    public var lastAuditScanMs: Double
+    public var residentMemoryMB: Double
+    public var scanCacheEntryCount: Int
+    public var remoteYaraSyncedAt: Date?
+
+    public init(
+        lastNetworkScanMs: Double = 0,
+        lastProcessScanMs: Double = 0,
+        lastAuditScanMs: Double = 0,
+        residentMemoryMB: Double = 0,
+        scanCacheEntryCount: Int = 0,
+        remoteYaraSyncedAt: Date? = nil
+    ) {
+        self.lastNetworkScanMs = lastNetworkScanMs
+        self.lastProcessScanMs = lastProcessScanMs
+        self.lastAuditScanMs = lastAuditScanMs
+        self.residentMemoryMB = residentMemoryMB
+        self.scanCacheEntryCount = scanCacheEntryCount
+        self.remoteYaraSyncedAt = remoteYaraSyncedAt
+    }
+}
+
 // MARK: - Software Auto-Update Models
 
 public struct AppReleaseInfo: Codable, Equatable, Sendable {

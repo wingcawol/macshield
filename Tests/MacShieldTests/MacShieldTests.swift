@@ -1298,4 +1298,32 @@ struct MacShieldTests {
             filePath: "/tmp/drop.sh"
         )?.threatName == "Suspicious.MacOS.RemotePipeExec")
     }
+
+    @Test("v1.6.0 네이티브 libproc+KERN_PROCARGS2 프로세스 스캐너, RSS 측정 및 원격 YARA 검증")
+    func testNativeProcessScannerAndRemoteYaraValidation() {
+        // 1. Live native process enumeration without spawning /bin/ps
+        let procs = NativeProcessScanner.listAllProcesses()
+        #expect(!procs.isEmpty)
+        let myPID = getpid()
+        #expect(procs.contains(where: { $0.pid == myPID }))
+
+        // 2. Pure KERN_PROCARGS2 buffer parser test
+        var buf: [UInt8] = []
+        var argc: Int32 = 2
+        withUnsafeBytes(of: &argc) { buf.append(contentsOf: $0) }
+        buf.append(contentsOf: "/usr/bin/env\0\0\0".utf8)
+        buf.append(contentsOf: "python3\0".utf8)
+        buf.append(contentsOf: "script.py\0".utf8)
+        let parsed = NativeProcessScanner.parseProcArgs2(buffer: buf, length: buf.count)
+        #expect(parsed == "python3 script.py")
+
+        // 3. Native Mach resident memory (RSS) telemetry
+        let rss = NativeProcessScanner.currentProcessResidentMemoryMB()
+        #expect(rss > 1.0 && rss < 4096.0)
+
+        // 4. Remote YARA rules validation
+        #expect(ExternalEnginesService.validateYaraRulesText(ExternalEnginesService.builtInMacOSYaraRules))
+        #expect(!ExternalEnginesService.validateYaraRulesText("not valid yara"))
+        #expect(!ExternalEnginesService.validateYaraRulesText("rule Broken { condition: true"))
+    }
 }

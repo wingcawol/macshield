@@ -3,14 +3,69 @@ import Foundation
 /// Manages optional external security engines (ClamAV + freshclam, YARA rules engine)
 /// and provides a built-in macOS YARA ruleset plus native Mach-O string scanning fallback.
 public final class ExternalEnginesService: @unchecked Sendable {
+    public static let defaultRemoteYaraURL = URL(string: "https://raw.githubusercontent.com/wingcawol/macshield/main/rules/macos_threats.yar")!
+
     public let rulesDirectory: URL
     public let defaultYaraRuleURL: URL
+    private let yaraMetaURL: URL
 
     public init(storageDirectory: URL? = nil) {
         let base = storageDirectory ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".macshield")
         self.rulesDirectory = base.appendingPathComponent("rules")
         self.defaultYaraRuleURL = rulesDirectory.appendingPathComponent("macshield_macos.yar")
+        self.yaraMetaURL = base.appendingPathComponent("remote_yara_meta.json")
         ensureDefaultYaraRules()
+    }
+
+    public func lastRemoteYaraSyncDate() -> Date? {
+        guard let data = try? Data(contentsOf: yaraMetaURL),
+              let date = try? JSONDecoder().decode(Date.self, from: data) else {
+            return nil
+        }
+        return date
+    }
+
+    /// Validates downloaded YARA rules text before overwriting local ruleset.
+    public static func validateYaraRulesText(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 64, trimmed.utf8.count <= 512 * 1024 else { return false }
+        guard trimmed.contains("rule "), trimmed.contains("condition:") else { return false }
+        let openBraces = trimmed.filter { $0 == "{" }.count
+        let closeBraces = trimmed.filter { $0 == "}" }.count
+        return openBraces > 0 && openBraces == closeBraces
+    }
+
+    /// Syncs the curated macOS YARA ruleset (`rules/macos_threats.yar`) from GitHub so new malware signatures
+    /// propagate every 6 hours without requiring a full DMG rebuild.
+    public func syncRemoteYaraRules(from url: URL = defaultRemoteYaraURL) async -> (Bool, String) {
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 12
+        config.timeoutIntervalForResource = 20
+        let session = URLSession(configuration: config)
+
+        var req = URLRequest(url: url)
+        req.setValue("MacShield-YaraSync/1.0", forHTTPHeaderField: "User-Agent")
+        req.cachePolicy = .reloadIgnoringLocalCacheData
+
+        do {
+            let (data, response) = try await session.data(for: req)
+            if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+                return (false, "원격 YARA 룰 조회 실패 (HTTP \(http.statusCode))")
+            }
+            guard let text = String(data: data, encoding: .utf8), Self.validateYaraRulesText(text) else {
+                return (false, "원격 YARA 룰 구문 검증 실패")
+            }
+            try FileManager.default.createDirectory(at: rulesDirectory, withIntermediateDirectories: true)
+            try text.write(to: defaultYaraRuleURL, atomically: true, encoding: .utf8)
+            let now = Date()
+            if let meta = try? JSONEncoder().encode(now) {
+                try? meta.write(to: yaraMetaURL, options: .atomic)
+            }
+            let ruleCount = text.components(separatedBy: "\n").filter { $0.trimmingCharacters(in: .whitespaces).hasPrefix("rule ") }.count
+            return (true, "원격 YARA 룰(\(ruleCount)개 규칙) 동기화 완료")
+        } catch {
+            return (false, "원격 YARA 룰 동기화 실패: \(error.localizedDescription)")
+        }
     }
 
     // MARK: - Discovery & Status
@@ -136,8 +191,8 @@ public final class ExternalEnginesService: @unchecked Sendable {
     public func ensureDefaultYaraRules() {
         try? FileManager.default.createDirectory(at: rulesDirectory, withIntermediateDirectories: true)
         let existing = (try? String(contentsOf: defaultYaraRuleURL, encoding: .utf8)) ?? ""
-        // Upgrade built-in ruleset automatically when new ruleset revision is shipped
-        if !existing.contains("MacShield-Ruleset-v2") {
+        // Upgrade built-in ruleset automatically when new ruleset revision is shipped (preserving cloud v3+ if already synced)
+        if !existing.contains("MacShield-Ruleset-v2") && !existing.contains("MacShield-Ruleset-v3") {
             try? Self.builtInMacOSYaraRules.write(to: defaultYaraRuleURL, atomically: true, encoding: .utf8)
         }
     }

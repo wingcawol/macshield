@@ -27,6 +27,14 @@ let package = Package(
                 .swiftLanguageMode(.v5)
             ]
         ),
+        .executableTarget(
+            name: "MacShieldBench",
+            dependencies: ["MacShieldCore"],
+            path: "Sources/MacShieldBench",
+            swiftSettings: [
+                .swiftLanguageMode(.v5)
+            ]
+        ),
         .testTarget(
             name: "MacShieldTests",
             dependencies: ["MacShieldCore"],

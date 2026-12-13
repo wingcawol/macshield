@@ -1,0 +1,64 @@
+name: MacShield Continuous CI & Weekly Threat Feed Health
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    # Every Monday 09:00 KST (00:00 UTC)
+    - cron: '0 0 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  validate-rules-and-scripts:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate cloud rules, YARA ruleset, and Python scripts
+        run: |
+          python3 -m py_compile scripts/triage_report.py scripts/check_feeds_health.py
+          python3 scripts/check_feeds_health.py
+
+  threat-intel-feed-health:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Probe live Threat Intel feed URLs
+        id: feed_check
+        continue-on-error: true
+        run: |
+          python3 scripts/check_feeds_health.py --feeds > feed_health.txt 2>&1
+          cat feed_health.txt
+
+      - name: Open issue if any Threat Intel feed failed
+        if: steps.feed_check.outcome == 'failure' && github.event_name == 'schedule'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const output = fs.readFileSync('feed_health.txt', 'utf8');
+            await github.rest.issues.create({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              title: '[자동 점검] Threat Intel 피드 상태 이상 감지',
+              body: `주간 자동 피드 헬스체크에서 일부 피드 응답 이상이 감지되었습니다.\n\n\`\`\`text\n${output}\n\`\`\``
+            });
+
+  macos-unit-tests:
+    runs-on: macos-15
+    if: github.event_name != 'schedule'
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run Swift unit tests
+        run: ./scripts/run_tests.sh

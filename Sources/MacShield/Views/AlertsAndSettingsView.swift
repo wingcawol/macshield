@@ -328,14 +328,15 @@ struct SettingsView: View {
                                 .font(.title3)
                                 .foregroundStyle(.teal)
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("실시간 원격 보안 규칙 (\(coordinator.remoteRulesSummary.rulesVersion))")
+                                Text("실시간 원격 보안 규칙 & 클라우드 YARA (\(coordinator.remoteRulesSummary.rulesVersion))")
                                     .font(.subheadline.weight(.semibold))
                                 if let synced = coordinator.remoteRulesSummary.lastSyncedAt {
-                                    Text("최근 동기화: \(synced.formatted(date: .abbreviated, time: .shortened)) · 신뢰 벤더 \(coordinator.remoteRulesSummary.vendorCount)개 · 개발 경로 \(coordinator.remoteRulesSummary.devPathCount)개 · 추가 악성 해시 \(coordinator.remoteRulesSummary.extraHashCount)개")
+                                    let yaraText = coordinator.performanceMetrics.remoteYaraSyncedAt != nil ? " · 원격 YARA 동기화됨" : ""
+                                    Text("최근 동기화: \(synced.formatted(date: .abbreviated, time: .shortened)) · 신뢰 벤더 \(coordinator.remoteRulesSummary.vendorCount)개 · 개발 경로 \(coordinator.remoteRulesSummary.devPathCount)개\(yaraText)")
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
                                 } else {
-                                    Text("앱 재설치 없이 오탐 방지 및 최신 탐지 규칙을 6시간마다 자동 수신합니다.")
+                                    Text("앱 재설치 없이 오탐 방지 규칙과 최신 macOS YARA 룰을 6시간마다 자동 수신합니다.")
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
                                 }
@@ -350,6 +351,26 @@ struct SettingsView: View {
                             .controlSize(.small)
                             .disabled(coordinator.isSyncingRemoteRules)
                         }
+
+                        Divider()
+
+                        // Live Native Engine Performance Telemetry
+                        let perf = coordinator.performanceMetrics
+                        HStack(spacing: 16) {
+                            Label("네트워크 스캔 \(String(format: "%.1f", perf.lastNetworkScanMs))ms", systemImage: "gauge.with.dots.needle.67percent")
+                            Label("프로세스 스캔 \(String(format: "%.1f", perf.lastProcessScanMs))ms", systemImage: "cpu")
+                            Label("메모리 \(String(format: "%.1f", perf.residentMemoryMB))MB", systemImage: "memorychip")
+                            Label("클린 캐시 \(perf.scanCacheEntryCount)건", systemImage: "bolt.shield")
+                            Spacer()
+                            Text("Darwin libproc 제로-스폰 엔진")
+                                .font(.caption2.weight(.semibold))
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2)
+                                .background(Color.green.opacity(0.14), in: Capsule())
+                                .foregroundStyle(.green)
+                        }
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
                     }
                 }
 
