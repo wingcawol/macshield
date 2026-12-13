@@ -43,6 +43,7 @@ public final class SecurityCoordinator: ObservableObject {
     @Published public var clamAVPath: String?
 
     // Private Watchers & Tasks
+    private var hasStartedProtection: Bool = false
     private var realtimeLoopTask: Task<Void, Never>?
     private var clipboardLoopTask: Task<Void, Never>?
     private var periodicSyncTask: Task<Void, Never>?
@@ -164,6 +165,8 @@ public final class SecurityCoordinator: ObservableObject {
     // MARK: - Lifecycle & Realtime Watchers
 
     public func startProtection() {
+        guard !hasStartedProtection else { return }
+        hasStartedProtection = true
         Task {
             await refreshAll()
             if settings.autoSyncThreatIntel {
@@ -321,6 +324,10 @@ public final class SecurityCoordinator: ObservableObject {
         clamAVPath = externalEnginesStatus.clamscanPath
         threatIntelSummary = threatIntelService.currentSummary()
         isAutoStartEnabled = loginItemService.isAutoStartEnabled()
+        let autoCleared = reconcileUnresolvedAlerts()
+        if autoCleared > 0 {
+            showBanner("최신 보안 규칙(\(currentAppVersion)) 재검사 결과, 과거 오탐 알림 \(autoCleared)건을 자동 해소했습니다.")
+        }
         lastRefreshTime = Date()
     }
 
@@ -738,6 +745,194 @@ public final class SecurityCoordinator: ObservableObject {
         savePersistedAlerts()
     }
 
+    /// Re-evaluates unresolved historical alerts against the latest detection engine & rules
+    /// (runs automatically on app launch / refreshAll / remote rules sync / exclusion changes).
+    /// Only clears alerts that are provably safe under the new rules; real threats remain unresolved.
+    @discardableResult
+    public func reconcileUnresolvedAlerts() -> Int {
+        let trustedProcs = Set(settings.trustedProcessNames)
+        let trustedIPSet = Set(settings.trustedIPs)
+        let trustedLabels = Set(settings.trustedPersistenceLabels)
+        let excludedPaths = settings.excludedScanPaths
+        let activeRules = remoteRulesService.currentRules()
+
+        var clearedCount = 0
+        for idx in alerts.indices where !alerts[idx].isResolved {
+            let alert = alerts[idx]
+            if let resolutionNote = Self.evaluateHistoricalAlertClearance(
+                alert: alert,
+                appVersion: currentAppVersion,
+                connections: connections,
+                persistenceItems: persistenceItems,
+                quarantineEntries: quarantineEntries,
+                trustedProcesses: trustedProcs,
+                trustedIPs: trustedIPSet,
+                trustedPersistenceLabels: trustedLabels,
+                excludedScanPaths: excludedPaths,
+                remoteRules: activeRules,
+                malwareFileRescan: { [malwareService, threatIntelService] url in
+                    malwareService.scanSingleFile(at: url, threatIntel: threatIntelService, remoteRules: activeRules)
+                }
+            ) {
+                alerts[idx].isResolved = true
+                alerts[idx].actionTaken = resolutionNote
+                clearedCount += 1
+            }
+        }
+
+        if clearedCount > 0 {
+            savePersistedAlerts()
+        }
+        return clearedCount
+    }
+
+    /// Pure, unit-testable evaluator that determines whether a past unresolved alert is provably
+    /// cleared by updated rules/engines, returning a Korean resolution note or `nil` to keep unresolved.
+    public nonisolated static func evaluateHistoricalAlertClearance(
+        alert: SecurityAlert,
+        appVersion: String,
+        connections: [NetworkConnection],
+        persistenceItems: [PersistenceItem],
+        quarantineEntries: [QuarantineEntry],
+        trustedProcesses: Set<String>,
+        trustedIPs: Set<String>,
+        trustedPersistenceLabels: Set<String>,
+        excludedScanPaths: [String],
+        remoteRules: RemoteSecurityRules?,
+        malwareFileRescan: ((URL) -> MalwareFinding?)? = nil
+    ) -> String? {
+        switch alert.pendingAction {
+        case .killProcess(let pid, let name):
+            // Never auto-clear critical reverse shells or cryptominers unless explicitly trusted by user
+            if alert.severity == .critical && !trustedProcesses.contains(name) {
+                return nil
+            }
+            if trustedProcesses.contains(name) || (remoteRules?.trustedProcessNames.contains(name) == true) {
+                return "신뢰 프로세스(\(name)) 규칙 적용으로 자동 해소됨"
+            }
+
+            let extractedCmd = extractCommandLine(from: alert.details)
+            let extractedPath = extractTempPath(from: alert.details) ?? (CommandRunner.isProcessAlive(pid: pid) ? CommandRunner.processPath(for: pid) : "")
+            let lowerName = name.lowercased()
+            let nonShellCLIs = IntrusionAuditService.builtInNonShellTextCLIs.union(
+                (remoteRules?.nonShellTextCLIs ?? []).map { $0.lowercased() }
+            )
+
+            // 1. Non-shell text CLIs (gh, git, rg, grep, etc.) flagged only for shell-pipe download/exec
+            if nonShellCLIs.contains(lowerName) && alert.details.contains("원격 스크립트 다운로드 후 즉시 실행") {
+                return "최신 보안 규칙(v\(appVersion)) 재검사 결과 텍스트 CLI 오탐으로 확인되어 자동 해소됨"
+            }
+
+            // 2. Shell command truncated at 140 chars in older logs, clearly running git commit / gh release/issue/pr
+            let lowerCmd = extractedCmd.lowercased()
+            if alert.details.contains("원격 스크립트 다운로드 후 즉시 실행") &&
+                !lowerCmd.contains("curl ") && !lowerCmd.contains("wget ") &&
+                (lowerCmd.contains("git commit") || lowerCmd.contains("gh release") || lowerCmd.contains("gh issue") || lowerCmd.contains("gh pr")) {
+                return "최신 보안 규칙(v\(appVersion)) 재검사 결과 릴리스·커밋 명령 오탐으로 확인되어 자동 해소됨"
+            }
+
+            // 3. Direct re-evaluation with current evaluateProcessRisk engine
+            if !extractedCmd.isEmpty || !extractedPath.isEmpty {
+                let hasQuarantine: Bool? = (!extractedPath.isEmpty && FileManager.default.fileExists(atPath: extractedPath))
+                    ? CommandRunner.hasQuarantineAttribute(path: extractedPath)
+                    : nil
+                let (newRisk, _) = IntrusionAuditService.evaluateProcessRisk(
+                    name: name,
+                    execPath: extractedPath,
+                    commandLine: extractedCmd,
+                    cpuPercent: 0,
+                    hasQuarantine: hasQuarantine,
+                    hasExternalNetwork: false,
+                    trustedProcesses: trustedProcesses,
+                    remoteRules: remoteRules
+                )
+                if newRisk < .medium {
+                    return "최신 보안 규칙(v\(appVersion)) 재검사 결과 오탐으로 확인되어 자동 해소됨"
+                }
+            }
+            return nil
+
+        case .inspectPersistence(let path):
+            let plistStem = URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent
+            if trustedPersistenceLabels.contains(plistStem) {
+                return "신뢰 시작 프로그램(\(plistStem)) 규칙 적용으로 자동 해소됨"
+            }
+            if let matched = persistenceItems.first(where: { $0.path == path }) {
+                if trustedPersistenceLabels.contains(matched.label) {
+                    return "신뢰 시작 프로그램(\(matched.label)) 규칙 적용으로 자동 해소됨"
+                }
+                if matched.riskLevel == .info {
+                    return "최신 보안 규칙(v\(appVersion)) 재검사 결과 정상 시작 프로그램으로 확인되어 자동 해소됨"
+                }
+                if matched.riskLevel == .low && alert.severity <= .medium {
+                    return "최신 보안 규칙(v\(appVersion)) 재검사 결과 안전한 로컬 스크립트로 확인되어 자동 해소됨"
+                }
+                return nil
+            }
+            if !FileManager.default.fileExists(atPath: path) {
+                return "해당 시작 프로그램 파일이 제거 또는 비활성화되어 자동 해소됨"
+            }
+            return nil
+
+        case .terminateAndBlock(_, let name, let remoteIP):
+            if trustedProcesses.contains(name) ||
+                (remoteRules?.trustedProcessNames.contains(name) == true) ||
+                trustedIPs.contains(remoteIP) {
+                return "신뢰 프로세스/IP 규칙 적용으로 자동 해소됨"
+            }
+            if TrustedServiceIPs.isNeverBlockFirstParty(remoteIP) && alert.severity < .critical {
+                return "최신 보안 규칙(v\(appVersion)) 재검사 결과 공식 1차 서비스 IP로 확인되어 자동 해소됨"
+            }
+            // If the exact live connection is still active and now evaluated as safe (.info/.low) under latest rules
+            let liveMatches = connections.filter { $0.processName == name && $0.remoteAddress == remoteIP }
+            if !liveMatches.isEmpty && liveMatches.allSatisfy({ $0.riskLevel < .medium }) {
+                return "최신 보안 규칙(v\(appVersion)) 재검사 결과 정상 네트워크 통신으로 확인되어 자동 해소됨"
+            }
+            return nil
+
+        case .quarantineFile(let path, _):
+            if MalwareScannerService.isPathExcluded(path, excludedPaths: excludedScanPaths) {
+                return "스캔 제외 폴더에 포함되어 자동 해소됨"
+            }
+            if quarantineEntries.contains(where: { $0.originalPath == path }) {
+                return "격리함 이동이 이미 완료되어 자동 해소됨"
+            }
+            if FileManager.default.fileExists(atPath: path), let rescan = malwareFileRescan {
+                if rescan(URL(fileURLWithPath: path)) == nil {
+                    return "최신 악성코드 엔진(v\(appVersion)) 재검사 결과 정상 파일로 확인되어 자동 해소됨"
+                }
+            }
+            return nil
+
+        case .blockIP(let ip):
+            if trustedIPs.contains(ip) || TrustedServiceIPs.isNeverBlockFirstParty(ip) {
+                return "신뢰/공식 IP 규칙 적용으로 자동 해소됨"
+            }
+            return nil
+
+        case .clearClipboard, .none:
+            return nil
+        }
+    }
+
+    private nonisolated static func extractCommandLine(from details: String) -> String {
+        for line in details.components(separatedBy: .newlines) {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("명령:") {
+                return trimmed.dropFirst("명령:".count).trimmingCharacters(in: .whitespaces)
+            }
+        }
+        return ""
+    }
+
+    private nonisolated static func extractTempPath(from details: String) -> String? {
+        guard let open = details.range(of: "(/"),
+              let close = details.range(of: ")", range: open.upperBound..<details.endIndex) else {
+            return nil
+        }
+        return String(details[details.index(after: open.lowerBound)..<close.lowerBound])
+    }
+
     public func blockIP(_ ip: String, reason: String) async {
         let (ok, message) = await networkService.blockIP(ip, reason: reason)
         showBanner(message)
@@ -842,7 +1037,12 @@ public final class SecurityCoordinator: ObservableObject {
         if !settings.excludedScanPaths.contains(normalized) {
             updateSettings { $0.excludedScanPaths.append(normalized) }
         }
-        showBanner("스캔 제외 폴더 추가: \(normalized)")
+        let cleared = reconcileUnresolvedAlerts()
+        if cleared > 0 {
+            showBanner("스캔 제외 폴더 추가: \(normalized) (관련 알림 \(cleared)건 자동 해소)")
+        } else {
+            showBanner("스캔 제외 폴더 추가: \(normalized)")
+        }
     }
 
     public func removeExcludedScanPath(_ path: String) {
@@ -1021,6 +1221,11 @@ public final class SecurityCoordinator: ObservableObject {
             }
         }
         await refreshNetwork(triggerRealtimeAlerts: false)
+        await refreshAuditAndPersistence()
+        let autoCleared = reconcileUnresolvedAlerts()
+        if !silent && autoCleared > 0 {
+            showBanner("최신 원격 규칙(\(summary.rulesVersion)) 적용: 과거 오탐 알림 \(autoCleared)건 자동 해소됨")
+        }
     }
 
     public func syncThreatIntel(silent: Bool = false) async {

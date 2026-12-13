@@ -16,40 +16,49 @@ public final class DirectoryWatcher: @unchecked Sendable {
     }
 
     public func start() {
-        stop()
-        guard FileManager.default.fileExists(atPath: path) else { return }
-
-        knownEntries = currentEntries()
-        let fd = open(path, O_EVTONLY)
-        guard fd >= 0 else { return }
-        fileDescriptor = fd
-
-        let src = DispatchSource.makeFileSystemObjectSource(
-            fileDescriptor: fd,
-            eventMask: [.write, .extend, .rename],
-            queue: queue
-        )
-
-        src.setEventHandler { [weak self] in
+        queue.async { [weak self] in
             guard let self else { return }
-            let latest = self.currentEntries()
-            let added = latest.subtracting(self.knownEntries)
-            self.knownEntries = latest
-            if !added.isEmpty {
-                let urls = added.map { URL(fileURLWithPath: self.path).appendingPathComponent($0) }
-                self.onNewFiles(urls)
+            self.stopOnQueue()
+            guard FileManager.default.fileExists(atPath: self.path) else { return }
+
+            self.knownEntries = self.currentEntries()
+            let fd = open(self.path, O_EVTONLY)
+            guard fd >= 0 else { return }
+            self.fileDescriptor = fd
+
+            let src = DispatchSource.makeFileSystemObjectSource(
+                fileDescriptor: fd,
+                eventMask: [.write, .extend, .rename],
+                queue: self.queue
+            )
+
+            src.setEventHandler { [weak self] in
+                guard let self else { return }
+                let latest = self.currentEntries()
+                let added = latest.subtracting(self.knownEntries)
+                self.knownEntries = latest
+                if !added.isEmpty {
+                    let urls = added.map { URL(fileURLWithPath: self.path).appendingPathComponent($0) }
+                    self.onNewFiles(urls)
+                }
             }
-        }
 
-        src.setCancelHandler { [fd] in
-            close(fd)
-        }
+            src.setCancelHandler { [fd] in
+                close(fd)
+            }
 
-        source = src
-        src.resume()
+            self.source = src
+            src.resume()
+        }
     }
 
     public func stop() {
+        queue.async { [weak self] in
+            self?.stopOnQueue()
+        }
+    }
+
+    private func stopOnQueue() {
         source?.cancel()
         source = nil
         fileDescriptor = -1
@@ -61,6 +70,6 @@ public final class DirectoryWatcher: @unchecked Sendable {
     }
 
     deinit {
-        stop()
+        source?.cancel()
     }
 }

@@ -39,7 +39,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 @main
 struct MacShieldApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
-    @StateObject private var coordinator = SecurityCoordinator()
+    @StateObject private var coordinator: SecurityCoordinator
+
+    init() {
+        // Always start real-time protection and initial scan on the very first main runloop tick,
+        // even when launched in --background mode or when the dashboard window was previously closed.
+        let sharedCoordinator = SecurityCoordinator()
+        _coordinator = StateObject(wrappedValue: sharedCoordinator)
+        DispatchQueue.main.async {
+            sharedCoordinator.startProtection()
+        }
+    }
 
     var body: some Scene {
         // Primary window opens immediately when double-clicking MacShield.app
