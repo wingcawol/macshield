@@ -901,6 +901,11 @@ public final class SecurityCoordinator: ObservableObject {
                 if rescan(URL(fileURLWithPath: path)) == nil {
                     return "최신 악성코드 엔진(v\(appVersion)) 재검사 결과 정상 파일로 확인되어 자동 해소됨"
                 }
+            } else if !FileManager.default.fileExists(atPath: path) {
+                let ext = URL(fileURLWithPath: path).pathExtension.lowercased()
+                if MalwareScannerService.nonExecutableDataExtensions.contains(ext) && alert.severity < .critical {
+                    return "최신 보안 규칙(v\(appVersion)) 재검사 결과 비실행 로그/데이터 파일 오탐으로 확인되어 자동 해소됨"
+                }
             }
             return nil
 

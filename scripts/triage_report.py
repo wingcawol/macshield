@@ -144,11 +144,17 @@ def analyze_issue(title: str, body: str) -> str:
     if "미서명 바이너리가 자동 실행됨" in combined and re.search(r"\.sh\b|watchdog|backup|com\.<user>\.", combined, re.IGNORECASE):
         false_positive_notes.append("사용자가 직접 작성한 로컬 셸/자동화 스크립트 LaunchAgent는 코드 서명이 불가능해 `미서명`으로 표시될 수 있습니다 (`v1.4.1+`에서 스크립트 내용 안전 검사 및 원클릭 `신뢰` 버튼 지원).")
 
+    if re.search(r"\.(?:log|jsonl|json|ndjson|md|csv)\b", combined, re.IGNORECASE) and re.search(r"Suspicious\.MacOS\.RemotePipeExec|Backdoor\.MacOS\.ReverseShell", combined):
+        false_positive_notes.append("실행 권한이 없는 순수 로그/데이터 파일(`.log`, `.jsonl`, `.json` 등) 내부 텍스트가 스크립트 휴리스틱에 오인된 사례입니다 (`v1.5.2+`에서 오탐 제거됨).")
+
     if "EICAR" in combined:
         false_positive_notes.append("`EICAR`는 백신 동작 확인용 무해한 표준 테스트 파일입니다.")
 
-    if re.search(r"FileVault.*꺼짐", combined):
+    if re.search(r"FileVault.*꺼짐|FILEVAULT:WARN", combined):
         posture_notes.append("**FileVault 디스크 암호화**가 꺼져 있습니다. 시스템 설정 > 개인정보 보호 및 보안 > FileVault 활성화를 권장합니다.")
+
+    if re.search(r"SCREENSHARING:WARN|화면 공유.*실행 중", combined):
+        posture_notes.append("**화면 공유(VNC)**가 활성화되어 있습니다. 원격 화면 공유를 사용하지 않는다면 시스템 설정 > 일반 > 공유에서 꺼두시는 것을 권장합니다.")
 
     if real_threat_notes:
         verdict = "🚨 **실제 위협 주의 (Potential Real Threat)**"
