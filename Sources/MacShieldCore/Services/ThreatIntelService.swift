@@ -72,6 +72,15 @@ public enum TrustedServiceIPs {
         "140.82.112.0/20", "185.199.108.0/22", "146.75.0.0/16", "151.101.0.0/16"
     ].compactMap(IPv4CIDR.init(cidrString:))
 
+    public static let awsCloudFrontCIDRs: [IPv4CIDR] = [
+        "13.32.0.0/15", "13.224.0.0/14", "18.64.0.0/14",
+        "52.84.0.0/15", "54.192.0.0/16", "99.84.0.0/16", "143.204.0.0/16"
+    ].compactMap(IPv4CIDR.init(cidrString:))
+
+    public static let akamaiCIDRs: [IPv4CIDR] = [
+        "23.32.0.0/11", "104.64.0.0/10"
+    ].compactMap(IPv4CIDR.init(cidrString:))
+
     public static let telegramCIDRs: [IPv4CIDR] = [
         "149.154.160.0/20", "91.108.4.0/22", "91.108.8.0/22", "91.108.56.0/22"
     ].compactMap(IPv4CIDR.init(cidrString:))
@@ -91,6 +100,8 @@ public enum TrustedServiceIPs {
         if googleCloudCIDRs.contains(where: { $0.contains(ipInt) }) { return "Google Cloud" }
         if cloudflareCIDRs.contains(where: { $0.contains(ipInt) }) { return "Cloudflare" }
         if githubFastlyCIDRs.contains(where: { $0.contains(ipInt) }) { return "GitHub/Fastly" }
+        if awsCloudFrontCIDRs.contains(where: { $0.contains(ipInt) }) { return "AWS CloudFront" }
+        if akamaiCIDRs.contains(where: { $0.contains(ipInt) }) { return "Akamai CDN" }
         if telegramCIDRs.contains(where: { $0.contains(ipInt) }) { return "Telegram" }
         return nil
     }
@@ -107,12 +118,15 @@ public enum TrustedServiceIPs {
             appleCoreCIDRs.contains(where: { $0.contains(ipInt) })
     }
 
-    /// True for shared public cloud/CDN ranges (GCP, Cloudflare, Fastly) where general reputation lists often have noisy IPs.
+    /// True for shared public cloud/CDN ranges (GCP, Cloudflare, Fastly, AWS CloudFront, Akamai)
+    /// where general reputation lists often have noisy IPs and dev tools regularly fetch packages over HTTPS.
     public static func isSharedCloudOrCDN(_ ip: String) -> Bool {
         guard let ipInt = IPv4CIDR.ipv4ToUInt32(ip) else { return false }
         return googleCloudCIDRs.contains(where: { $0.contains(ipInt) }) ||
             cloudflareCIDRs.contains(where: { $0.contains(ipInt) }) ||
-            githubFastlyCIDRs.contains(where: { $0.contains(ipInt) })
+            githubFastlyCIDRs.contains(where: { $0.contains(ipInt) }) ||
+            awsCloudFrontCIDRs.contains(where: { $0.contains(ipInt) }) ||
+            akamaiCIDRs.contains(where: { $0.contains(ipInt) })
     }
 }
 

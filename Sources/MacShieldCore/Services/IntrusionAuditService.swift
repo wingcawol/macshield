@@ -371,7 +371,10 @@ public final class IntrusionAuditService: Sendable {
 
     // MARK: - Persistence & Backdoor Scanner
 
-    public func scanPersistence(trustedLabels: Set<String> = []) async -> [PersistenceItem] {
+    public func scanPersistence(
+        trustedLabels: Set<String> = [],
+        remoteRules: RemoteSecurityRules? = nil
+    ) async -> [PersistenceItem] {
         var items: [PersistenceItem] = []
 
         let home = FileManager.default.homeDirectoryForCurrentUser.path
@@ -385,7 +388,7 @@ public final class IntrusionAuditService: Sendable {
             guard let entries = try? FileManager.default.contentsOfDirectory(atPath: dir) else { continue }
             for file in entries where file.hasSuffix(".plist") {
                 let fullPath = "\(dir)/\(file)"
-                if let item = await inspectLaunchPlist(at: fullPath, domain: domain, trustedLabels: trustedLabels) {
+                if let item = await inspectLaunchPlist(at: fullPath, domain: domain, trustedLabels: trustedLabels, remoteRules: remoteRules) {
                     items.append(item)
                 }
             }
@@ -415,7 +418,12 @@ public final class IntrusionAuditService: Sendable {
         }
     }
 
-    private func inspectLaunchPlist(at path: String, domain: PersistenceDomain, trustedLabels: Set<String> = []) async -> PersistenceItem? {
+    private func inspectLaunchPlist(
+        at path: String,
+        domain: PersistenceDomain,
+        trustedLabels: Set<String> = [],
+        remoteRules: RemoteSecurityRules? = nil
+    ) async -> PersistenceItem? {
         guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
               let raw = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil),
               let dict = raw as? [String: Any] else {
@@ -455,6 +463,7 @@ public final class IntrusionAuditService: Sendable {
         }
 
         let isTrusted = trustedLabels.contains(label)
+        let extraPrefixes = remoteRules?.trustedPersistencePrefixes ?? []
         let (risk, reasons) = Self.evaluatePersistenceRisk(
             label: label,
             executable: executable,
@@ -464,7 +473,8 @@ public final class IntrusionAuditService: Sendable {
             keepAlive: keepAlive,
             isPlainTextScript: isPlainTextScript,
             scriptMaliciousFindings: scriptMaliciousFindings,
-            isTrustedLabel: isTrusted
+            isTrustedLabel: isTrusted,
+            extraTrustedServicePrefixes: extraPrefixes
         )
 
         return PersistenceItem(
@@ -481,10 +491,16 @@ public final class IntrusionAuditService: Sendable {
         )
     }
 
-    public static func isSafeHomebrewService(label: String, executable: String) -> Bool {
+    public static func isSafeHomebrewService(
+        label: String,
+        executable: String,
+        extraPrefixes: [String] = []
+    ) -> Bool {
         let lowerLabel = label.lowercased()
         let lowerExec = executable.lowercased()
-        let isBrewLabel = lowerLabel.hasPrefix("homebrew.mxcl.") || lowerLabel.hasPrefix("sh.brew.")
+        let isBrewLabel = lowerLabel.hasPrefix("homebrew.mxcl.") ||
+            lowerLabel.hasPrefix("sh.brew.") ||
+            extraPrefixes.contains(where: { !$0.isEmpty && lowerLabel.hasPrefix($0.lowercased()) })
         let isBrewExec = lowerExec.hasPrefix("/opt/homebrew/") || lowerExec.hasPrefix("/usr/local/")
         return isBrewLabel && isBrewExec
     }
@@ -558,7 +574,8 @@ public final class IntrusionAuditService: Sendable {
         keepAlive: Bool,
         isPlainTextScript: Bool = false,
         scriptMaliciousFindings: [String] = [],
-        isTrustedLabel: Bool = false
+        isTrustedLabel: Bool = false,
+        extraTrustedServicePrefixes: [String] = []
     ) -> (ThreatSeverity, [String]) {
         var severity: ThreatSeverity = .info
         var reasons: [String] = []
@@ -626,7 +643,7 @@ public final class IntrusionAuditService: Sendable {
             elevate(.low, reason: "지정된 실행 파일이 존재하지 않음 (잔여 항목)")
         }
 
-        if severity == .info && isSafeHomebrewService(label: label, executable: executable) {
+        if severity == .info && isSafeHomebrewService(label: label, executable: executable, extraPrefixes: extraTrustedServicePrefixes) {
             return (.info, ["Homebrew 공식 백그라운드 서비스"])
         }
 
@@ -848,13 +865,35 @@ public final class IntrusionAuditService: Sendable {
 
     // MARK: - Suspicious Running Processes
 
-    public func scanSuspiciousProcesses() async -> [SuspiciousProcess] {
+    public static let builtInNonShellTextCLIs: Set<String> = [
+        "gh", "git", "rg", "grep", "egrep", "fgrep", "ag", "fd",
+        "sed", "awk", "cat", "head", "tail", "less", "pbcopy", "pbpaste",
+        "jq", "vim", "nvim", "nano", "code", "cursor"
+    ]
+
+    public func scanSuspiciousProcesses(
+        trustedProcesses: Set<String> = [],
+        externalActivePIDs: Set<Int32> = [],
+        remoteRules: RemoteSecurityRules? = nil
+    ) async -> [SuspiciousProcess] {
         let res = await CommandRunner.run("/bin/ps", arguments: ["-axo", "pid=,ppid=,user=,%cpu=,comm=,args="], timeout: 8.0)
         guard !res.stdout.isEmpty else { return [] }
-        return Self.analyzeProcessList(res.stdout)
+        return Self.analyzeProcessList(
+            res.stdout,
+            trustedProcesses: trustedProcesses,
+            externalActivePIDs: externalActivePIDs,
+            remoteRules: remoteRules,
+            checkLiveQuarantine: true
+        )
     }
 
-    public static func analyzeProcessList(_ psOutput: String) -> [SuspiciousProcess] {
+    public static func analyzeProcessList(
+        _ psOutput: String,
+        trustedProcesses: Set<String> = [],
+        externalActivePIDs: Set<Int32> = [],
+        remoteRules: RemoteSecurityRules? = nil,
+        checkLiveQuarantine: Bool = false
+    ) -> [SuspiciousProcess] {
         var suspicious: [SuspiciousProcess] = []
         let myPID = getpid()
 
@@ -869,15 +908,27 @@ public final class IntrusionAuditService: Sendable {
             let user = String(parts[2])
             let cpu = Double(parts[3]) ?? 0.0
             let comm = String(parts[4])
-            let args = String(parts[5])
+            let args = String(parts[5]).trimmingCharacters(in: .whitespaces)
             let execPath = CommandRunner.processPath(for: pid)
             let name = URL(fileURLWithPath: comm).lastPathComponent
+
+            let effectivePath = execPath.isEmpty ? comm : execPath
+            let lowerEff = effectivePath.lowercased()
+            let isTempPath = lowerEff.hasPrefix("/tmp/") || lowerEff.hasPrefix("/private/tmp/") ||
+                lowerEff.hasPrefix("/var/tmp/") || lowerEff.hasPrefix("/users/shared/")
+            let quarantineFlag: Bool? = (checkLiveQuarantine && isTempPath && FileManager.default.fileExists(atPath: effectivePath))
+                ? CommandRunner.hasQuarantineAttribute(path: effectivePath)
+                : nil
 
             let (risk, reasons) = evaluateProcessRisk(
                 name: name,
                 execPath: execPath,
                 commandLine: args,
-                cpuPercent: cpu
+                cpuPercent: cpu,
+                hasQuarantine: quarantineFlag,
+                hasExternalNetwork: externalActivePIDs.contains(pid),
+                trustedProcesses: trustedProcesses,
+                remoteRules: remoteRules
             )
             if risk >= .medium {
                 suspicious.append(SuspiciousProcess(
@@ -886,7 +937,7 @@ public final class IntrusionAuditService: Sendable {
                     user: user,
                     cpuPercent: cpu,
                     name: name,
-                    executablePath: execPath.isEmpty ? comm : execPath,
+                    executablePath: effectivePath,
                     commandLine: args,
                     riskLevel: risk,
                     riskReasons: reasons
@@ -897,11 +948,42 @@ public final class IntrusionAuditService: Sendable {
         return suspicious.sorted { $0.riskLevel > $1.riskLevel }
     }
 
+    /// Strips text-payload arguments (release notes, PR/issue bodies, commit messages, heredocs)
+    /// so documentation strings mentioning `curl | sh` do not trigger false-positive shell execution alerts.
+    public static func stripTextFlagPayloads(from commandLine: String) -> String {
+        var text = commandLine
+        // 1. Remove quoted values for text flags: -m "...", --notes "...", --body '...', --comment "...", --title "..."
+        let quotedFlagPatterns = [
+            #"(?:^|\s)(?:--notes|--body|--comment|--message|--title|--description|-m)(?:=|\s+)"[^"]*""#,
+            #"(?:^|\s)(?:--notes|--body|--comment|--message|--title|--description|-m)(?:=|\s+)'[^']*'"#
+        ]
+        for pattern in quotedFlagPatterns {
+            if let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive, .dotMatchesLineSeparators]) {
+                let range = NSRange(text.startIndex..<text.endIndex, in: text)
+                text = regex.stringByReplacingMatches(in: text, options: [], range: range, withTemplate: " ")
+            }
+        }
+
+        // 2. Remove unquoted `--notes ...` / `--body ...` / `--comment ...` payloads (e.g. ps flattened argv for `gh release create --notes ## ...`)
+        //    stopping cleanly before real shell chain operators (`&&`, `||`, `;`) so chained commands are still inspected!
+        let unquotedFlagPattern = #"(?:^|\s)(?:--notes|--body|--comment|--message)(?:=|\s+)(?:(?!(?:&&|\|\||;)).)*"#
+        if let regex = try? NSRegularExpression(pattern: unquotedFlagPattern, options: [.caseInsensitive, .dotMatchesLineSeparators]) {
+            let range = NSRange(text.startIndex..<text.endIndex, in: text)
+            text = regex.stringByReplacingMatches(in: text, options: [], range: range, withTemplate: " ")
+        }
+
+        return text
+    }
+
     public static func evaluateProcessRisk(
         name: String,
         execPath: String,
         commandLine: String,
-        cpuPercent: Double
+        cpuPercent: Double,
+        hasQuarantine: Bool? = nil,
+        hasExternalNetwork: Bool = false,
+        trustedProcesses: Set<String> = [],
+        remoteRules: RemoteSecurityRules? = nil
     ) -> (ThreatSeverity, [String]) {
         var severity: ThreatSeverity = .info
         var reasons: [String] = []
@@ -915,44 +997,76 @@ public final class IntrusionAuditService: Sendable {
         let lowerPath = execPath.lowercased()
         let lowerName = name.lowercased()
 
-        // Reverse shell signatures
-        if lowerArgs.contains("/dev/tcp/") ||
-            lowerArgs.contains("nc -e") ||
-            lowerArgs.contains("ncat -e") ||
-            (lowerArgs.contains("mkfifo") && (lowerArgs.contains("nc ") || lowerArgs.contains("/bin/sh"))) ||
-            (lowerArgs.contains("socket") && lowerArgs.contains("dup2") && lowerArgs.contains("/bin/sh")) {
+        let effectiveNonShellCLIs = Self.builtInNonShellTextCLIs.union(
+            (remoteRules?.nonShellTextCLIs ?? []).map { $0.lowercased() }
+        )
+        let isNonShellTextCLI = effectiveNonShellCLIs.contains(lowerName)
+        let sanitizedArgs = isNonShellTextCLI ? "" : stripTextFlagPayloads(from: lowerArgs)
+
+        // Reverse shell signatures (checked against sanitized command line for non-text CLIs)
+        if !isNonShellTextCLI && (
+            sanitizedArgs.contains("/dev/tcp/") ||
+            sanitizedArgs.contains("nc -e") ||
+            sanitizedArgs.contains("ncat -e") ||
+            (sanitizedArgs.contains("mkfifo") && (sanitizedArgs.contains("nc ") || sanitizedArgs.contains("/bin/sh"))) ||
+            (sanitizedArgs.contains("socket") && sanitizedArgs.contains("dup2") && sanitizedArgs.contains("/bin/sh"))
+        ) {
             elevate(.critical, reason: "활성 리버스 셸(원격 해킹 셸) 명령 패턴 탐지")
         }
 
-        // Download-and-execute one-liner
-        if (lowerArgs.contains("curl ") || lowerArgs.contains("wget ")) &&
-            (lowerArgs.contains("| sh") || lowerArgs.contains("| bash") || lowerArgs.contains("| zsh")) {
-            elevate(.high, reason: "원격 스크립트 다운로드 후 즉시 실행 감지")
+        // Download-and-execute one-liner (context-aware: ignores non-shell CLIs, --notes/--body/-m text, & official trusted installers)
+        let hasDownloadAndPipe = !isNonShellTextCLI &&
+            (sanitizedArgs.contains("curl ") || sanitizedArgs.contains("wget ")) &&
+            (sanitizedArgs.contains("| sh") || sanitizedArgs.contains("| bash") || sanitizedArgs.contains("| zsh") ||
+             sanitizedArgs.contains("|sh") || sanitizedArgs.contains("|bash") || sanitizedArgs.contains("|zsh"))
+        if hasDownloadAndPipe {
+            let extraHosts = remoteRules?.trustedInstallerHosts ?? []
+            if !ClipboardGuardService.isTrustedInstallCommand(sanitizedArgs, extraHosts: extraHosts) {
+                elevate(.high, reason: "원격 스크립트 다운로드 후 즉시 실행 감지")
+            }
         }
 
         // Crypto-miner indicators
         let minerIndicators = ["xmrig", "minerd", "cpuminer", "ethminer", "stratum+tcp://", "stratum+ssl://", "--donate-level"]
-        if minerIndicators.contains(where: { lowerArgs.contains($0) || lowerName.contains($0) }) {
+        if !isNonShellTextCLI && minerIndicators.contains(where: { sanitizedArgs.contains($0) || lowerName.contains($0) }) {
             elevate(.critical, reason: "암호화폐 무단 채굴기(Cryptominer) 시그니처 탐지")
         }
 
         // Credential / Keychain / Notes / TCC harvesting (AMOS v2, Banshee, Odyssey, Cuckoo)
-        if lowerArgs.contains("security dump-keychain") ||
-            lowerArgs.contains("chrome safe storage") ||
-            lowerArgs.contains("notestore.sqlite") ||
-            lowerArgs.contains("tccutil reset") ||
-            (lowerArgs.contains("osascript") && lowerArgs.contains("display dialog") && lowerArgs.contains("password")) {
+        if !isNonShellTextCLI && (
+            sanitizedArgs.contains("security dump-keychain") ||
+            sanitizedArgs.contains("chrome safe storage") ||
+            sanitizedArgs.contains("notestore.sqlite") ||
+            sanitizedArgs.contains("tccutil reset") ||
+            (sanitizedArgs.contains("osascript") && sanitizedArgs.contains("display dialog") && sanitizedArgs.contains("password"))
+        ) {
             elevate(.high, reason: "키체인·브라우저 저장소·Apple 메모 또는 TCC 권한 탈취 시도 의심")
         }
 
         // DYLD_INSERT_LIBRARIES injection from temp/shared
-        if lowerArgs.contains("dyld_insert_libraries=") && (lowerArgs.contains("/tmp/") || lowerArgs.contains("/users/shared/")) {
+        if !isNonShellTextCLI && sanitizedArgs.contains("dyld_insert_libraries=") &&
+            (sanitizedArgs.contains("/tmp/") || sanitizedArgs.contains("/users/shared/")) {
             elevate(.critical, reason: "임시 경로 악성 라이브러리 강제 주입(DYLD_INSERT_LIBRARIES) 탐지")
         }
 
-        // Execution from /tmp or /Users/Shared
-        if lowerPath.hasPrefix("/tmp/") || lowerPath.hasPrefix("/private/tmp/") || lowerPath.hasPrefix("/users/shared/") {
-            elevate(cpuPercent > 50 ? .high : .medium, reason: "임시/공용 디렉터리(\(execPath))에서 바이너리 실행 중")
+        // User-trusted process bypasses lower-severity warnings unless critical malware is present
+        let isUserTrusted = trustedProcesses.contains(name) ||
+            (remoteRules?.trustedProcessNames.contains(name) == true)
+        if isUserTrusted && severity < .critical {
+            return (.info, [])
+        }
+
+        // Execution from /tmp or /Users/Shared with com.apple.quarantine & external-network correlation
+        if lowerPath.hasPrefix("/tmp/") || lowerPath.hasPrefix("/private/tmp/") || lowerPath.hasPrefix("/var/tmp/") || lowerPath.hasPrefix("/users/shared/") {
+            if hasQuarantine == true {
+                elevate(.critical, reason: "인터넷 다운로드(Quarantine) 출처 바이너리가 임시/공용 디렉터리(\(execPath))에서 실행 중")
+            } else if hasExternalNetwork {
+                elevate(.high, reason: "임시/공용 디렉터리(\(execPath)) 바이너리가 외부 네트워크 통신 중")
+            } else if hasQuarantine == false {
+                elevate(.low, reason: "임시 디렉터리 로컬 바이너리 실행 중 (인터넷 출처·외부 통신 없음)")
+            } else {
+                elevate(cpuPercent > 50 ? .high : .medium, reason: "임시/공용 디렉터리(\(execPath))에서 바이너리 실행 중")
+            }
         }
 
         return (severity, reasons)

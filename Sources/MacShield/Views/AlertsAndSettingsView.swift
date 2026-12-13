@@ -96,6 +96,14 @@ struct AlertsLogView: View {
                                                 .padding(.horizontal, 6)
                                                 .padding(.vertical, 2)
                                                 .background(Color.primary.opacity(0.06), in: Capsule())
+                                            if isExitedProcessAlert(alert) {
+                                                Text("프로세스 종료됨")
+                                                    .font(.caption2.weight(.medium))
+                                                    .padding(.horizontal, 6)
+                                                    .padding(.vertical, 2)
+                                                    .background(Color.secondary.opacity(0.14), in: Capsule())
+                                                    .foregroundStyle(.secondary)
+                                            }
                                             Spacer()
                                             Text(alert.timestamp.formatted(date: .abbreviated, time: .shortened))
                                                 .font(.caption2)
@@ -117,12 +125,20 @@ struct AlertsLogView: View {
 
                                     VStack(spacing: 6) {
                                         if !alert.isResolved {
-                                            if alert.pendingAction != .none {
+                                            if shouldShowExecuteButton(for: alert) {
                                                 Button("조치 실행") {
                                                     Task { await coordinator.executePendingAction(for: alert) }
                                                 }
                                                 .buttonStyle(.borderedProminent)
                                                 .tint(.red)
+                                                .controlSize(.small)
+                                            }
+                                            if canAlwaysTrust(alert) {
+                                                Button("항상 신뢰") {
+                                                    coordinator.alwaysTrustFromAlert(alert)
+                                                }
+                                                .buttonStyle(.bordered)
+                                                .tint(.green)
                                                 .controlSize(.small)
                                             }
                                             Button("확인 완료") {
@@ -159,6 +175,36 @@ struct AlertsLogView: View {
                 }
             }
             .padding(20)
+        }
+    }
+
+    private func isExitedProcessAlert(_ alert: SecurityAlert) -> Bool {
+        switch alert.pendingAction {
+        case .killProcess(let pid, _), .terminateAndBlock(let pid, _, _):
+            return !CommandRunner.isProcessAlive(pid: pid)
+        default:
+            return false
+        }
+    }
+
+    private func shouldShowExecuteButton(for alert: SecurityAlert) -> Bool {
+        switch alert.pendingAction {
+        case .none:
+            return false
+        case .killProcess(let pid, _):
+            return CommandRunner.isProcessAlive(pid: pid)
+        default:
+            return true
+        }
+    }
+
+    private func canAlwaysTrust(_ alert: SecurityAlert) -> Bool {
+        guard alert.severity < .critical else { return false }
+        switch alert.pendingAction {
+        case .killProcess, .terminateAndBlock, .inspectPersistence:
+            return true
+        default:
+            return false
         }
     }
 
@@ -453,9 +499,49 @@ struct SettingsView: View {
                             }
                         }
                     }
+
+                    Divider()
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("악성코드 스캔 제외 폴더 (개발 작업 디렉터리)")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                                Text("지정한 폴더 내부의 로컬 소스코드·테스트 파일은 휴리스틱/YARA 스캔에서 제외됩니다.")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Button {
+                                pickExcludedScanFolder()
+                            } label: {
+                                Label("폴더 추가...", systemImage: "folder.badge.plus")
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        }
+
+                        if !coordinator.settings.excludedScanPaths.isEmpty {
+                            FlowListRow(items: coordinator.settings.excludedScanPaths) { path in
+                                coordinator.removeExcludedScanPath(path)
+                            }
+                        }
+                    }
                 }
             }
             .padding(20)
+        }
+    }
+
+    private func pickExcludedScanFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.prompt = "제외 폴더로 추가"
+        if panel.runModal() == .OK, let url = panel.url {
+            coordinator.addExcludedScanPath(url.path)
         }
     }
 }

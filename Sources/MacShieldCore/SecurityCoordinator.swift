@@ -258,7 +258,9 @@ public final class SecurityCoordinator: ObservableObject {
                     try? await Task.sleep(nanoseconds: 1_500_000_000)
                     if Task.isCancelled { break }
                     guard let self else { break }
-                    if let finding = self.clipboardGuardService.checkForNewThreat() {
+                    if let finding = self.clipboardGuardService.checkForNewThreat(
+                        extraTrustedHosts: self.remoteRulesService.currentRules().trustedInstallerHosts
+                    ) {
                         await self.dispatchThreatAlert(
                             category: .intrusion,
                             severity: finding.severity,
@@ -400,8 +402,9 @@ public final class SecurityCoordinator: ObservableObject {
         defer { isRefreshingAudit = false }
 
         let trustedLabels = Set(settings.trustedPersistenceLabels)
+        let activeRules = remoteRulesService.currentRules()
         async let audit = auditService.runSystemAudit()
-        async let persist = auditService.scanPersistence(trustedLabels: trustedLabels)
+        async let persist = auditService.scanPersistence(trustedLabels: trustedLabels, remoteRules: activeRules)
 
         self.auditItems = await audit
         self.persistenceItems = await persist
@@ -409,7 +412,14 @@ public final class SecurityCoordinator: ObservableObject {
     }
 
     public func refreshSuspiciousProcesses(triggerRealtimeAlerts: Bool = false) async {
-        let found = await auditService.scanSuspiciousProcesses()
+        let trustedProcs = Set(settings.trustedProcessNames)
+        let externalPIDs = Set(connections.filter(\.isExternal).map(\.pid))
+        let activeRules = remoteRulesService.currentRules()
+        let found = await auditService.scanSuspiciousProcesses(
+            trustedProcesses: trustedProcs,
+            externalActivePIDs: externalPIDs,
+            remoteRules: activeRules
+        )
         if self.suspiciousProcesses != found {
             self.suspiciousProcesses = found
         }
@@ -436,7 +446,9 @@ public final class SecurityCoordinator: ObservableObject {
         // Brief pause so browser finishes writing file
         try? await Task.sleep(nanoseconds: 700_000_000)
 
+        let excluded = settings.excludedScanPaths
         for url in urls {
+            if MalwareScannerService.isPathExcluded(url.path, excludedPaths: excluded) { continue }
             var detected = malwareService.scanSingleFile(
                 at: url,
                 threatIntel: threatIntelService,
@@ -502,6 +514,7 @@ public final class SecurityCoordinator: ObservableObject {
         await refreshAuditAndPersistence()
         let trustedLabels = Set(settings.trustedPersistenceLabels)
 
+        let extraPrefixes = remoteRulesService.currentRules().trustedPersistencePrefixes
         for url in urls where url.pathExtension == "plist" {
             if url.lastPathComponent == "\(LoginItemService.agentLabel).plist" { continue }
             let key = "persist-\(url.path)"
@@ -513,7 +526,7 @@ public final class SecurityCoordinator: ObservableObject {
             // - Trusted signed binaries with zero risk flags (.info)
             if let item = matched, item.riskLevel == .info {
                 let firstExec = item.program.split(separator: " ", maxSplits: 1).first.map(String.init) ?? ""
-                let isBrew = IntrusionAuditService.isSafeHomebrewService(label: item.label, executable: firstExec)
+                let isBrew = IntrusionAuditService.isSafeHomebrewService(label: item.label, executable: firstExec, extraPrefixes: extraPrefixes)
                 let isTrusted = trustedLabels.contains(item.label) || item.codeSignStatus.isTrusted
                 if isBrew || isTrusted {
                     continue
@@ -817,7 +830,37 @@ public final class SecurityCoordinator: ObservableObject {
         }
         if changed { savePersistedAlerts() }
         showBanner("\(name) 프로세스를 신뢰 목록에 추가했습니다.")
-        Task { await refreshNetwork(triggerRealtimeAlerts: false) }
+        Task {
+            await refreshNetwork(triggerRealtimeAlerts: false)
+            await refreshSuspiciousProcesses(triggerRealtimeAlerts: false)
+        }
+    }
+
+    public func addExcludedScanPath(_ path: String) {
+        let normalized = URL(fileURLWithPath: path).standardizedFileURL.path
+        guard !normalized.isEmpty, normalized != "/" else { return }
+        if !settings.excludedScanPaths.contains(normalized) {
+            updateSettings { $0.excludedScanPaths.append(normalized) }
+        }
+        showBanner("스캔 제외 폴더 추가: \(normalized)")
+    }
+
+    public func removeExcludedScanPath(_ path: String) {
+        updateSettings { $0.excludedScanPaths.removeAll { $0 == path } }
+        showBanner("스캔 제외 폴더 해제: \(path)")
+    }
+
+    public func alwaysTrustFromAlert(_ alert: SecurityAlert) {
+        switch alert.pendingAction {
+        case .killProcess(_, let name), .terminateAndBlock(_, let name, _):
+            trustProcess(name)
+        case .inspectPersistence(let path):
+            let matchedLabel = persistenceItems.first(where: { $0.path == path })?.label
+                ?? URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent
+            trustPersistenceLabel(matchedLabel)
+        default:
+            resolveAlert(alert, note: "사용자가 확인 및 신뢰 처리함")
+        }
     }
 
     public func trustIP(_ ip: String) {
@@ -880,6 +923,7 @@ public final class SecurityCoordinator: ObservableObject {
         let intel = threatIntelService
         let engines = externalEnginesService
         let rules = remoteRulesService.currentRules()
+        let excluded = settings.excludedScanPaths
         scanTask = Task { [weak self] in
             let results = await service.scanPaths(
                 paths,
@@ -888,7 +932,8 @@ public final class SecurityCoordinator: ObservableObject {
                 includeYara: true,
                 threatIntel: intel,
                 externalEngines: engines,
-                remoteRules: rules
+                remoteRules: rules,
+                excludedPaths: excluded
             ) { progress in
                 Task { @MainActor in
                     self?.scanProgress = progress

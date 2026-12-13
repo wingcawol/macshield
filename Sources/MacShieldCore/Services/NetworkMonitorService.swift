@@ -321,14 +321,17 @@ public final class NetworkMonitorService: Sendable {
         let isStandardPort = Self.standardWebAndMailPorts.contains(remotePort)
         let effectiveSuspiciousPorts = Self.suspiciousPorts.union(remoteRules?.extraSuspiciousPorts ?? [])
 
-        // 1. Threat Intelligence C2 / Spamhaus DROP match
+            // 1. Threat Intelligence C2 / Spamhaus DROP match
         if let threatIntelHit, !isFirstPartyGoogleOrApple {
+            let isNonRiskyLocalTool = codeSignStatus == .adHocSigned && !isShellBinary &&
+                !Self.riskyTempPrefixes.contains(where: { lowerPath.hasPrefix($0.lowercased()) }) &&
+                !lowerPath.contains("/downloads/")
             if threatIntelHighConfidence {
                 // High-confidence Botnet C2 (Feodo) or Spamhaus DROP hijacked netblock -> ALWAYS critical
                 elevate(.critical, reason: "위협 인텔리전스 블랙리스트 일치: \(threatIntelHit)")
-            } else if isSharedCloud && isVerifiedSigned && isStandardPort {
-                // Noisy shared-cloud IP (e.g. GCP 34/35.x or Cloudflare) accessed over HTTPS by a verified signed app
-                reasons.append("공용 클라우드(\(serviceLabel ?? "Cloud")) HTTPS 통신 — 신뢰 서명 앱 확인됨")
+            } else if isSharedCloud && (isVerifiedSigned || isNonRiskyLocalTool) && isStandardPort {
+                // Noisy shared-cloud/CDN IP (GCP, Cloudflare, Fastly, AWS CloudFront, Akamai) over HTTPS
+                reasons.append("공용 클라우드/CDN(\(serviceLabel ?? "Cloud")) HTTPS 통신 — 신뢰 앱/로컬 도구 확인됨")
             } else if isVerifiedSigned && isStandardPort {
                 elevate(.medium, reason: "외부 평판 피드 참조 IP (\(threatIntelHit)) — 서명 앱의 HTTPS 통신")
             } else {

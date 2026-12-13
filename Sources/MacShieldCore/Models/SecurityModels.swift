@@ -646,6 +646,7 @@ public struct ShieldSettings: Codable, Sendable {
     public var trustedProcessNames: [String]
     public var trustedIPs: [String]
     public var trustedPersistenceLabels: [String]
+    public var excludedScanPaths: [String]
 
     public init(
         responseMode: ResponseMode = .askBeforeAction,
@@ -661,7 +662,8 @@ public struct ShieldSettings: Codable, Sendable {
         networkPollIntervalSeconds: Int = 8,
         trustedProcessNames: [String] = [],
         trustedIPs: [String] = [],
-        trustedPersistenceLabels: [String] = []
+        trustedPersistenceLabels: [String] = [],
+        excludedScanPaths: [String] = []
     ) {
         self.responseMode = responseMode
         self.realtimeProtectionEnabled = realtimeProtectionEnabled
@@ -677,6 +679,7 @@ public struct ShieldSettings: Codable, Sendable {
         self.trustedProcessNames = trustedProcessNames
         self.trustedIPs = trustedIPs
         self.trustedPersistenceLabels = trustedPersistenceLabels
+        self.excludedScanPaths = excludedScanPaths
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -684,7 +687,7 @@ public struct ShieldSettings: Codable, Sendable {
              monitorPersistenceEnabled, monitorDownloadsEnabled, monitorVolumesEnabled,
              clipboardGuardEnabled, notificationsEnabled, autoSyncThreatIntel,
              autoCheckUpdates, networkPollIntervalSeconds, trustedProcessNames, trustedIPs,
-             trustedPersistenceLabels
+             trustedPersistenceLabels, excludedScanPaths
     }
 
     public init(from decoder: Decoder) throws {
@@ -703,5 +706,6 @@ public struct ShieldSettings: Codable, Sendable {
         self.trustedProcessNames = try c.decodeIfPresent([String].self, forKey: .trustedProcessNames) ?? []
         self.trustedIPs = try c.decodeIfPresent([String].self, forKey: .trustedIPs) ?? []
         self.trustedPersistenceLabels = try c.decodeIfPresent([String].self, forKey: .trustedPersistenceLabels) ?? []
+        self.excludedScanPaths = try c.decodeIfPresent([String].self, forKey: .excludedScanPaths) ?? []
     }
 }

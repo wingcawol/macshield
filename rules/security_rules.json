@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "rulesVersion": "2026.12.09.1",
-  "updatedAt": "2026-12-09T00:05:00Z",
+  "rulesVersion": "2026.12.13.1",
+  "updatedAt": "2026-12-13T11:35:00Z",
   "trustedSigningVendors": [
     "Apple",
     "Software Signing",
@@ -67,5 +67,44 @@
   ],
   "extraSuspiciousPorts": [],
   "extraMaliciousHashes": {},
-  "extraTrustedFirstPartyCIDRs": []
+  "extraTrustedFirstPartyCIDRs": [],
+  "trustedInstallerHosts": [
+    "raw.githubusercontent.com/homebrew/install",
+    "sh.rustup.rs",
+    "astral.sh/uv/install.sh",
+    "bun.sh/install",
+    "deno.land/install.sh",
+    "raw.githubusercontent.com/nvm-sh/nvm",
+    "raw.githubusercontent.com/ohmyzsh/ohmyzsh",
+    "claude.ai/install.sh",
+    "ollama.com/install.sh"
+  ],
+  "nonShellTextCLIs": [
+    "gh",
+    "git",
+    "rg",
+    "grep",
+    "egrep",
+    "fgrep",
+    "ag",
+    "fd",
+    "sed",
+    "awk",
+    "cat",
+    "head",
+    "tail",
+    "less",
+    "pbcopy",
+    "pbpaste",
+    "jq",
+    "vim",
+    "nvim",
+    "nano",
+    "code",
+    "cursor"
+  ],
+  "trustedPersistencePrefixes": [
+    "sh.brew.",
+    "homebrew.mxcl."
+  ]
 }

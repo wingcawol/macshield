@@ -109,6 +109,23 @@ public enum CommandRunner {
         }
         return ""
     }
+
+    /// Native Darwin syscall to check whether a file has the `com.apple.quarantine` extended attribute
+    /// (indicating it was downloaded from the internet / browser / messenger rather than locally built).
+    public static func hasQuarantineAttribute(path: String) -> Bool {
+        guard !path.isEmpty else { return false }
+        let len = getxattr(path, "com.apple.quarantine", nil, 0, 0, 0)
+        return len > 0
+    }
+
+    /// Fast native Darwin liveness check for a PID (zero subprocess spawns).
+    public static func isProcessAlive(pid: Int32) -> Bool {
+        guard pid > 0 else { return false }
+        if kill(pid, 0) == 0 {
+            return true
+        }
+        return errno == EPERM
+    }
 }
 
 /// High-performance native macOS Security.framework code-signature verifier with thread-safe cache.

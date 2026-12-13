@@ -10,6 +10,9 @@ public struct RemoteSecurityRules: Codable, Equatable, Sendable {
     public var extraSuspiciousPorts: [String]
     public var extraMaliciousHashes: [String: String]
     public var extraTrustedFirstPartyCIDRs: [String]
+    public var trustedInstallerHosts: [String]
+    public var nonShellTextCLIs: [String]
+    public var trustedPersistencePrefixes: [String]
 
     public init(
         schemaVersion: Int = 1,
@@ -20,7 +23,10 @@ public struct RemoteSecurityRules: Codable, Equatable, Sendable {
         trustedProcessNames: [String] = [],
         extraSuspiciousPorts: [String] = [],
         extraMaliciousHashes: [String: String] = [:],
-        extraTrustedFirstPartyCIDRs: [String] = []
+        extraTrustedFirstPartyCIDRs: [String] = [],
+        trustedInstallerHosts: [String] = [],
+        nonShellTextCLIs: [String] = [],
+        trustedPersistencePrefixes: [String] = []
     ) {
         self.schemaVersion = schemaVersion
         self.rulesVersion = rulesVersion
@@ -31,12 +37,16 @@ public struct RemoteSecurityRules: Codable, Equatable, Sendable {
         self.extraSuspiciousPorts = extraSuspiciousPorts
         self.extraMaliciousHashes = extraMaliciousHashes
         self.extraTrustedFirstPartyCIDRs = extraTrustedFirstPartyCIDRs
+        self.trustedInstallerHosts = trustedInstallerHosts
+        self.nonShellTextCLIs = nonShellTextCLIs
+        self.trustedPersistencePrefixes = trustedPersistencePrefixes
     }
 
     private enum CodingKeys: String, CodingKey {
         case schemaVersion, rulesVersion, updatedAt, trustedSigningVendors,
              safeDevToolPathFragments, trustedProcessNames, extraSuspiciousPorts,
-             extraMaliciousHashes, extraTrustedFirstPartyCIDRs
+             extraMaliciousHashes, extraTrustedFirstPartyCIDRs,
+             trustedInstallerHosts, nonShellTextCLIs, trustedPersistencePrefixes
     }
 
     public init(from decoder: Decoder) throws {
@@ -50,6 +60,9 @@ public struct RemoteSecurityRules: Codable, Equatable, Sendable {
         self.extraSuspiciousPorts = try c.decodeIfPresent([String].self, forKey: .extraSuspiciousPorts) ?? []
         self.extraMaliciousHashes = try c.decodeIfPresent([String: String].self, forKey: .extraMaliciousHashes) ?? [:]
         self.extraTrustedFirstPartyCIDRs = try c.decodeIfPresent([String].self, forKey: .extraTrustedFirstPartyCIDRs) ?? []
+        self.trustedInstallerHosts = try c.decodeIfPresent([String].self, forKey: .trustedInstallerHosts) ?? []
+        self.nonShellTextCLIs = try c.decodeIfPresent([String].self, forKey: .nonShellTextCLIs) ?? []
+        self.trustedPersistencePrefixes = try c.decodeIfPresent([String].self, forKey: .trustedPersistencePrefixes) ?? []
     }
 }
 
@@ -161,6 +174,18 @@ public final class RemoteRulesService: @unchecked Sendable {
 
         clean.extraTrustedFirstPartyCIDRs = rules.extraTrustedFirstPartyCIDRs
             .filter { IPv4CIDR(cidrString: $0) != nil }
+
+        clean.trustedInstallerHosts = rules.trustedInstallerHosts
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+            .filter { $0.count >= 6 && $0.contains(".") && !$0.contains("*") && !$0.contains(" ") }
+
+        clean.nonShellTextCLIs = rules.nonShellTextCLIs
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+            .filter { $0.count >= 2 && !$0.contains("*") && !$0.contains("/") && !$0.contains(" ") }
+
+        clean.trustedPersistencePrefixes = rules.trustedPersistencePrefixes
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+            .filter { $0.count >= 5 && $0.hasSuffix(".") && !$0.contains("*") }
 
         return clean
     }

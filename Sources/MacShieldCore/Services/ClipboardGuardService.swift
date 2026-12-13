@@ -29,7 +29,7 @@ public final class ClipboardGuardService: @unchecked Sendable {
     }
 
     @MainActor
-    public func checkForNewThreat() -> ClipboardThreatFinding? {
+    public func checkForNewThreat(extraTrustedHosts: [String] = []) -> ClipboardThreatFinding? {
         let pb = NSPasteboard.general
         let currentCount = pb.changeCount
         guard currentCount != lastChangeCount else { return nil }
@@ -38,7 +38,7 @@ public final class ClipboardGuardService: @unchecked Sendable {
         guard let text = pb.string(forType: .string), !text.isEmpty, text.count <= 16_384 else {
             return nil
         }
-        return Self.analyzeClipboardText(text)
+        return Self.analyzeClipboardText(text, extraTrustedHosts: extraTrustedHosts)
     }
 
     @MainActor
@@ -48,8 +48,29 @@ public final class ClipboardGuardService: @unchecked Sendable {
         lastChangeCount = pb.changeCount
     }
 
+    /// Official trusted developer installer URL fragments shared across ClipboardGuard and Process Monitor.
+    public static let builtInTrustedInstallHosts: [String] = [
+        "raw.githubusercontent.com/homebrew/install",
+        "sh.rustup.rs",
+        "astral.sh/uv/install.sh",
+        "bun.sh/install",
+        "deno.land/install.sh",
+        "raw.githubusercontent.com/nvm-sh/nvm",
+        "raw.githubusercontent.com/ohmyzsh/ohmyzsh",
+        "claude.ai/install.sh",
+        "ollama.com/install.sh"
+    ]
+
+    public static func isTrustedInstallCommand(_ text: String, extraHosts: [String] = []) -> Bool {
+        let lower = text.lowercased()
+        if builtInTrustedInstallHosts.contains(where: { lower.contains($0) }) {
+            return true
+        }
+        return extraHosts.contains(where: { !$0.isEmpty && lower.contains($0.lowercased()) })
+    }
+
     /// Pure, unit-testable ClickFix / malicious terminal command analyzer.
-    public static func analyzeClipboardText(_ text: String) -> ClipboardThreatFinding? {
+    public static func analyzeClipboardText(_ text: String, extraTrustedHosts: [String] = []) -> ClipboardThreatFinding? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.count >= 12 else { return nil }
         let lower = trimmed.lowercased()
@@ -72,18 +93,7 @@ public final class ClipboardGuardService: @unchecked Sendable {
             lower.contains("|sh") || lower.contains("|bash") || lower.contains("|zsh") ||
             lower.contains("| osascript")
         if hasRemoteFetch && hasShellPipe {
-            // Allow well-known legitimate official installer URLs (Homebrew, rustup, uv, nvm, bun, deno, claude, ohmyz)
-            let trustedInstallHosts = [
-                "raw.githubusercontent.com/homebrew/install",
-                "sh.rustup.rs",
-                "astral.sh/uv/install.sh",
-                "bun.sh/install",
-                "deno.land/install.sh",
-                "raw.githubusercontent.com/nvm-sh/nvm",
-                "raw.githubusercontent.com/ohmyzsh/ohmyzsh",
-                "claude.ai/install.sh"
-            ]
-            if trustedInstallHosts.contains(where: { lower.contains($0) }) {
+            if isTrustedInstallCommand(lower, extraHosts: extraTrustedHosts) {
                 return nil
             }
             return ClipboardThreatFinding(
