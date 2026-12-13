@@ -1513,7 +1513,11 @@ public final class SecurityCoordinator: ObservableObject {
 
         md += "\n## 4. 최근 보안 알림 (최대 20건)\n"
         for a in alerts.prefix(20) {
-            md += "- [\(df.string(from: a.timestamp))] [\(a.severity.displayName)] \(a.title) — \(a.actionTaken ?? "미조치")\n"
+            let compactDetail = a.details
+                .replacingOccurrences(of: "\n", with: " | ")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let detailSuffix = compactDetail.isEmpty ? "" : " (\(String(compactDetail.prefix(140))))"
+            md += "- [\(df.string(from: a.timestamp))] [\(a.severity.displayName)] \(a.title)\(detailSuffix) — \(a.actionTaken ?? "미조치")\n"
         }
         return md
     }

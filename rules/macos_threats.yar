@@ -1,5 +1,5 @@
 /*
- * MacShield Cloud-Synced macOS YARA Ruleset (MacShield-Ruleset-v3)
+ * MacShield Cloud-Synced macOS YARA Ruleset (MacShield-Ruleset-v3.1)
  * Covers AMOS v2, Banshee, Odyssey, Cuckoo, ClickFix, DYLD Hijack, Reverse Shells, Cryptominers, Keyloggers, Ransomware.
  * Automatically synced every 6 hours by MacShield from https://raw.githubusercontent.com/wingcawol/macshield/main/rules/macos_threats.yar
  */
@@ -78,13 +78,16 @@ rule MacOS_ReverseShell_Payload {
     strings:
         $devtcp = "/dev/tcp/" ascii
         $bashi = "bash -i >&" ascii
-        $mkfifo = "mkfifo" ascii
+        $mkfifo = "mkfifo /tmp/" ascii
+        $pipe_sh = "| /bin/sh" ascii
+        $pipe_bash = "| /bin/bash" ascii
+        $pipe_nc = "| nc " ascii
         $nc_e = "nc -e /bin/" ascii
         $py_sock = "socket.socket" ascii
         $py_dup = "os.dup2" ascii
         $sh = "/bin/sh" ascii
     condition:
-        $devtcp or $bashi or $nc_e or ($mkfifo and $sh) or ($py_sock and $py_dup and $sh)
+        $devtcp or $bashi or $nc_e or ($mkfifo and ($pipe_sh or $pipe_bash or $pipe_nc)) or ($py_sock and $py_dup and $sh)
 }
 
 rule MacOS_Cryptominer_Payload {

@@ -364,13 +364,16 @@ public final class ExternalEnginesService: @unchecked Sendable {
         strings:
             $devtcp = "/dev/tcp/" ascii
             $bashi = "bash -i >&" ascii
-            $mkfifo = "mkfifo" ascii
+            $mkfifo = "mkfifo /tmp/" ascii
+            $pipe_sh = "| /bin/sh" ascii
+            $pipe_bash = "| /bin/bash" ascii
+            $pipe_nc = "| nc " ascii
             $nc_e = "nc -e /bin/" ascii
             $py_sock = "socket.socket" ascii
             $py_dup = "os.dup2" ascii
             $sh = "/bin/sh" ascii
         condition:
-            $devtcp or $bashi or $nc_e or ($mkfifo and $sh) or ($py_sock and $py_dup and $sh)
+            $devtcp or $bashi or $nc_e or ($mkfifo and ($pipe_sh or $pipe_bash or $pipe_nc)) or ($py_sock and $py_dup and $sh)
     }
 
     rule MacOS_Cryptominer_Payload {
