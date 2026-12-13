@@ -1367,4 +1367,45 @@ struct MacShieldTests {
         #expect(mkfifoHit?.threatName == "Backdoor.MacOS.ReverseShell")
         #expect(mkfifoHit?.severity == .critical)
     }
+
+    @Test("v1.6.2 YARA 서명 바이너리 Fast-Pass, 단위 테스트 파일 제외 및 자동 격리 안전장치 검증")
+    func testYaraSignedFastPassUnitTestFilterAndAutoQuarantineGuard() {
+        // 1. Unit test files inside tests/ directories are skipped by script heuristics (Issue #9)
+        #expect(MalwareScannerService.isUnitTestSourceFile("/Users/mpse/.hermes/hermes-agent/tests/approval/test_approval.py"))
+        #expect(MalwareScannerService.isUnitTestSourceFile("/Users/dev/app/__tests__/security.spec.ts"))
+        #expect(!MalwareScannerService.isUnitTestSourceFile("/Users/mpse/Downloads/test_dropper.py"))
+
+        // 2. Trusted signed Mach-O binary detection (blocks YARA string false positives on Apple/Developer signed binaries)
+        #expect(MalwareScannerService.isTrustedSignedMachOBinary(atPath: "/bin/ls"))
+
+        // 3. Safe auto-quarantine guard:
+        //    - Signed Mach-O binary -> NEVER auto-quarantine
+        #expect(!SecurityCoordinator.shouldAutoQuarantine(
+            path: "/bin/ls",
+            threatName: "YARA.MacOS_ReverseShell_Payload",
+            details: "YARA hit"
+        ))
+        //    - Heuristic/YARA hit deep in user project folder -> ask user confirmation (do NOT silently nuke)
+        #expect(!SecurityCoordinator.shouldAutoQuarantine(
+            path: "/Users/mpse/projects/tool/helper.py",
+            threatName: "YARA.MacOS_ReverseShell_Payload",
+            details: "YARA hit"
+        ))
+        //    - Downloads / /tmp / EICAR / SHA-256 signature -> ALWAYS auto-quarantine!
+        #expect(SecurityCoordinator.shouldAutoQuarantine(
+            path: "/Users/mpse/Downloads/drop.sh",
+            threatName: "Backdoor.MacOS.ReverseShell",
+            details: "Reverse shell"
+        ))
+        #expect(SecurityCoordinator.shouldAutoQuarantine(
+            path: "/Users/mpse/projects/eicar.txt",
+            threatName: "EICAR-Test-File",
+            details: "EICAR"
+        ))
+        #expect(SecurityCoordinator.shouldAutoQuarantine(
+            path: "/Users/mpse/projects/evil.bin",
+            threatName: "ThreatIntel.MalwareBazaar.SHA256",
+            details: "SHA-256 블랙리스트 일치"
+        ))
+    }
 }

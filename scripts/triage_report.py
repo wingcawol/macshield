@@ -27,7 +27,7 @@ HIGH_RISK_PATTERNS = [
 ]
 
 DANGEROUS_PATH_BLACKLIST = {
-    "/.trash/", "/.tmp/", "/.cache/", "/.ssh/", "/.aws/",
+    "/.trash/", "/.tmp/", "/.cache/", "/.ssh/", "/.aws/", "/.macshield/",
 }
 
 
@@ -146,6 +146,9 @@ def analyze_issue(title: str, body: str) -> str:
 
     if re.search(r"\.(?:log|jsonl|json|ndjson|md|csv)\b", combined, re.IGNORECASE) and re.search(r"Suspicious\.MacOS\.RemotePipeExec|Backdoor\.MacOS\.ReverseShell", combined):
         false_positive_notes.append("실행 권한이 없는 순수 로그/데이터 파일(`.log`, `.jsonl`, `.json` 등) 내부 텍스트가 스크립트 휴리스틱에 오인된 사례입니다 (`v1.5.2+`에서 오탐 제거됨).")
+
+    if re.search(r"YARA\.MacOS_ReverseShell_Payload|\.quarantine|tests/.*test_", combined, re.IGNORECASE):
+        false_positive_notes.append("구버전 YARA `mkfifo` 규칙·단위 테스트 파일(`tests/test_*.py`) 오탐으로 인한 격리 사례입니다 (`v1.6.2+`에서 서명 바이너리 Fast-Pass, 테스트 파일 제외, 격리함 일괄 복원 지원).")
 
     if "EICAR" in combined:
         false_positive_notes.append("`EICAR`는 백신 동작 확인용 무해한 표준 테스트 파일입니다.")

@@ -624,15 +624,20 @@ public final class SecurityCoordinator: ObservableObject {
             if severity == .critical {
                 switch actionKind {
                 case .quarantineFile(let path, let threatName):
-                    let result = malwareService.quarantineFile(at: path, threatName: threatName, reason: details)
-                    switch result {
-                    case .success:
-                        actionTaken = "자동 대응 완료: 치명적 파일을 격리함으로 이동함 (권한 000 잠금)"
-                        resolved = true
-                        quarantineEntries = malwareService.loadQuarantineEntries()
-                        markFindingQuarantined(path: path)
-                    case .failure(let err):
-                        actionTaken = "자동 격리 실패 (수동 조치 필요): \(err.localizedDescription)"
+                    if Self.shouldAutoQuarantine(path: path, threatName: threatName, details: details) {
+                        let result = malwareService.quarantineFile(at: path, threatName: threatName, reason: details)
+                        switch result {
+                        case .success:
+                            actionTaken = "자동 대응 완료: 치명적 파일을 격리함으로 이동함 (권한 000 잠금)"
+                            resolved = true
+                            quarantineEntries = malwareService.loadQuarantineEntries()
+                            markFindingQuarantined(path: path)
+                        case .failure(let err):
+                            actionTaken = "자동 격리 실패 (수동 조치 필요): \(err.localizedDescription)"
+                        }
+                    } else {
+                        // Safety guard: do not silently quarantine heuristic/YARA hits inside general user/dev folders
+                        actionTaken = nil
                     }
                 case .killProcess(let pid, let name):
                     let (ok, msg) = await networkService.terminateProcess(pid: pid, force: true)
@@ -1198,15 +1203,83 @@ public final class SecurityCoordinator: ObservableObject {
         }
     }
 
+    /// Safety guard for `autoRespondCritical` file quarantine:
+    /// Always auto-quarantines high-confidence detections (SHA-256 / ThreatIntel / ClamAV / DisguisedMachO / EICAR)
+    /// and threats inside high-risk landing zones (Downloads, /tmp, /Volumes, LaunchAgents/Daemons).
+    /// Prevents silently quarantining signed binaries or heuristic/YARA hits deep inside developer/app-data folders.
+    public nonisolated static func shouldAutoQuarantine(path: String, threatName: String, details: String) -> Bool {
+        if MalwareScannerService.isTrustedSignedMachOBinary(atPath: path) {
+            return false
+        }
+        let lowerPath = path.lowercased()
+        let lowerThreat = threatName.lowercased()
+        let lowerDetails = details.lowercased()
+
+        // 1. High-confidence signatures & disguised Mach-O -> always auto-quarantine
+        if lowerThreat.contains("eicar") ||
+            lowerThreat.contains("disguisedmacho") ||
+            lowerDetails.contains("sha-256") ||
+            lowerDetails.contains("clamav") ||
+            lowerDetails.contains("malwarebazaar") {
+            return true
+        }
+
+        // 2. High-risk landing / persistence zones -> auto-quarantine
+        let riskyZones = [
+            "/downloads/", "/tmp/", "/private/tmp/", "/var/tmp/",
+            "/volumes/", "/launchagents/", "/launchdaemons/", "/selftest/"
+        ]
+        if riskyZones.contains(where: { lowerPath.contains($0) }) {
+            return true
+        }
+
+        return false
+    }
+
     public func restoreQuarantineEntry(_ entry: QuarantineEntry) {
         let result = malwareService.restoreQuarantineEntry(entry)
         switch result {
         case .success(let restoredPath):
             quarantineEntries = malwareService.loadQuarantineEntries()
+            markAlertRestored(originalPath: entry.originalPath)
             showBanner("복원 완료: \(restoredPath)")
         case .failure(let error):
             showBanner("복원 실패: \(error.localizedDescription)")
         }
+    }
+
+    public func restoreAllQuarantineEntries() {
+        let snapshot = quarantineEntries
+        guard !snapshot.isEmpty else { return }
+        var restoredCount = 0
+        var failedCount = 0
+        for entry in snapshot {
+            switch malwareService.restoreQuarantineEntry(entry) {
+            case .success:
+                restoredCount += 1
+                markAlertRestored(originalPath: entry.originalPath)
+            case .failure:
+                failedCount += 1
+            }
+        }
+        quarantineEntries = malwareService.loadQuarantineEntries()
+        if failedCount == 0 {
+            showBanner("격리함의 파일 \(restoredCount)건을 모두 원본 경로로 복원했습니다.")
+        } else {
+            showBanner("\(restoredCount)건 복원 완료 (\(failedCount)건 실패)")
+        }
+    }
+
+    private func markAlertRestored(originalPath: String) {
+        var changed = false
+        for idx in alerts.indices {
+            if case .quarantineFile(let p, _) = alerts[idx].pendingAction, p == originalPath {
+                alerts[idx].isResolved = true
+                alerts[idx].actionTaken = "격리함에서 원본 복원됨 (정상 확인)"
+                changed = true
+            }
+        }
+        if changed { savePersistedAlerts() }
     }
 
     public func deleteQuarantineEntry(_ entry: QuarantineEntry) {
