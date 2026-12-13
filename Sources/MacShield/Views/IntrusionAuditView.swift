@@ -51,8 +51,8 @@ struct IntrusionAuditView: View {
 
     private var systemPostureSection: some View {
         SectionCard(
-            title: "macOS 핵심 보안 설정 진단",
-            subtitle: "SIP, FileVault, Gatekeeper, 방화벽, SSH/화면 공유 노출 여부 및 XProtect 상태를 점검합니다.",
+            title: "macOS 핵심 보안 설정 및 하이재킹 진단",
+            subtitle: "SIP, FileVault, Gatekeeper, 방화벽, SSH/VNC, XProtect, /etc/hosts 변조, SSH 키 및 시스템 프록시 하이재킹을 점검합니다.",
             icon: "checkmark.shield"
         ) {
             VStack(spacing: 10) {
@@ -109,8 +109,8 @@ struct IntrusionAuditView: View {
             : coordinator.persistenceItems
 
         return SectionCard(
-            title: "자동 실행 항목 · 백도어 지속성 검사 (\(displayed.count)건)",
-            subtitle: "LaunchAgents, LaunchDaemons, Cron, 셸 프로필(.zshrc 등)에 숨어든 백도어/지속성 악성코드를 검사합니다.",
+            title: "자동 실행 · 백도어 · 브라우저 확장 검사 (\(displayed.count)건)",
+            subtitle: "LaunchAgents/Daemons, 인증 플러그인, Cron, 셸 프로필(.zshrc) 및 고위험 브라우저 확장프로그램(Chrome·Arc·Brave·Edge)을 검사합니다.",
             icon: "gearshape.2.fill"
         ) {
             Toggle("의심 항목만 보기 (\(coordinator.suspiciousPersistenceCount)건)", isOn: $uiState.showSuspiciousPersistenceOnly)

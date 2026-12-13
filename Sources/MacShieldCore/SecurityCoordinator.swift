@@ -12,6 +12,7 @@ public final class SecurityCoordinator: ObservableObject {
     public let loginItemService: LoginItemService
     public let updateService: AutoUpdateService
     public let remoteRulesService: RemoteRulesService
+    public let clipboardGuardService: ClipboardGuardService
 
     // Published State
     @Published public var settings: ShieldSettings
@@ -43,9 +44,11 @@ public final class SecurityCoordinator: ObservableObject {
 
     // Private Watchers & Tasks
     private var realtimeLoopTask: Task<Void, Never>?
+    private var clipboardLoopTask: Task<Void, Never>?
     private var periodicSyncTask: Task<Void, Never>?
     private var scanTask: Task<Void, Never>?
     private var downloadsWatcher: DirectoryWatcher?
+    private var volumesWatcher: DirectoryWatcher?
     private var userLaunchAgentWatcher: DirectoryWatcher?
     private var globalLaunchAgentWatcher: DirectoryWatcher?
 
@@ -62,6 +65,7 @@ public final class SecurityCoordinator: ObservableObject {
         loginItemService: LoginItemService = LoginItemService(),
         updateService: AutoUpdateService = AutoUpdateService(),
         remoteRulesService: RemoteRulesService = RemoteRulesService(),
+        clipboardGuardService: ClipboardGuardService = ClipboardGuardService(),
         storageDirectory: URL? = nil,
         userDefaults: UserDefaults = .standard
     ) {
@@ -73,6 +77,7 @@ public final class SecurityCoordinator: ObservableObject {
         self.loginItemService = loginItemService
         self.updateService = updateService
         self.remoteRulesService = remoteRulesService
+        self.clipboardGuardService = clipboardGuardService
         self.userDefaults = userDefaults
 
         let baseDir = storageDirectory ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".macshield")
@@ -182,9 +187,12 @@ public final class SecurityCoordinator: ObservableObject {
     public func stopProtection() {
         realtimeLoopTask?.cancel()
         realtimeLoopTask = nil
+        clipboardLoopTask?.cancel()
+        clipboardLoopTask = nil
         periodicSyncTask?.cancel()
         periodicSyncTask = nil
         downloadsWatcher?.stop()
+        volumesWatcher?.stop()
         userLaunchAgentWatcher?.stop()
         globalLaunchAgentWatcher?.stop()
     }
@@ -231,6 +239,38 @@ public final class SecurityCoordinator: ObservableObject {
             }
             watcher.start()
             downloadsWatcher = watcher
+        }
+
+        if settings.monitorVolumesEnabled {
+            let volWatcher = DirectoryWatcher(path: "/Volumes") { [weak self] newVolumes in
+                Task { @MainActor [weak self] in
+                    await self?.handleNewMountedVolumes(newVolumes)
+                }
+            }
+            volWatcher.start()
+            volumesWatcher = volWatcher
+        }
+
+        if settings.clipboardGuardEnabled {
+            clipboardGuardService.syncCurrentChangeCount()
+            clipboardLoopTask = Task { [weak self] in
+                while !Task.isCancelled {
+                    try? await Task.sleep(nanoseconds: 1_500_000_000)
+                    if Task.isCancelled { break }
+                    guard let self else { break }
+                    if let finding = self.clipboardGuardService.checkForNewThreat() {
+                        await self.dispatchThreatAlert(
+                            category: .intrusion,
+                            severity: finding.severity,
+                            title: "ClickFix 악성 명령어 복사 탐지: \(finding.threatName)",
+                            details: "\(finding.reason)\n내용: \(finding.snippet)",
+                            recommendedAction: "터미널에 붙여넣지 말고 즉시 클립보드를 비우세요.",
+                            actionKind: .clearClipboard,
+                            dedupKey: "clipboard-\(finding.threatName)-\(finding.snippet.prefix(40))"
+                        )
+                    }
+                }
+            }
         }
 
         if settings.monitorPersistenceEnabled {
@@ -302,9 +342,15 @@ public final class SecurityCoordinator: ObservableObject {
         let scanned = await conns
         let fwStatus = await fw
 
-        self.connections = scanned
+        // Diff check to avoid redundant SwiftUI view invalidations when nothing changed
+        if self.connections != scanned {
+            self.connections = scanned
+        }
         self.firewallStatus = fwStatus
-        self.blockedIPs = networkService.loadBlockedIPs()
+        let latestBlocked = networkService.loadBlockedIPs()
+        if self.blockedIPs != latestBlocked {
+            self.blockedIPs = latestBlocked
+        }
         self.lastRefreshTime = Date()
 
         if triggerRealtimeAlerts {
@@ -363,7 +409,9 @@ public final class SecurityCoordinator: ObservableObject {
 
     public func refreshSuspiciousProcesses(triggerRealtimeAlerts: Bool = false) async {
         let found = await auditService.scanSuspiciousProcesses()
-        self.suspiciousProcesses = found
+        if self.suspiciousProcesses != found {
+            self.suspiciousProcesses = found
+        }
 
         if triggerRealtimeAlerts {
             for proc in found where proc.riskLevel >= .high {
@@ -412,6 +460,40 @@ public final class SecurityCoordinator: ObservableObject {
                 actionKind: .quarantineFile(finding.filePath, finding.threatName),
                 dedupKey: "malware-\(finding.filePath)"
             )
+        }
+    }
+
+    private func handleNewMountedVolumes(_ urls: [URL]) async {
+        // Give macOS a moment to finish mounting the DMG volume
+        try? await Task.sleep(nanoseconds: 900_000_000)
+
+        let intel = threatIntelService
+        let rules = remoteRulesService.currentRules()
+        let scanner = malwareService
+
+        for volumeURL in urls {
+            let name = volumeURL.lastPathComponent
+            if name == "Macintosh HD" || name.hasPrefix("com.apple.") || name == "MacShield Installer" {
+                continue
+            }
+            let findings = await Task.detached(priority: .utility) {
+                scanner.scanMountedVolume(at: volumeURL, threatIntel: intel, remoteRules: rules)
+            }.value
+
+            for finding in findings {
+                if !malwareFindings.contains(where: { $0.filePath == finding.filePath }) {
+                    malwareFindings.insert(finding, at: 0)
+                }
+                await dispatchThreatAlert(
+                    category: .malware,
+                    severity: finding.severity,
+                    title: "마운트된 DMG/볼륨 악성코드 탐지: \(finding.threatName)",
+                    details: "볼륨: \(name)\n파일: \(finding.filePath)\n사유: \(finding.reason)",
+                    recommendedAction: "해당 DMG의 앱을 절대 실행하지 말고 즉시 볼륨을 추출(Eject) 및 삭제하세요.",
+                    actionKind: .quarantineFile(finding.filePath, finding.threatName),
+                    dedupKey: "volume-\(finding.filePath)"
+                )
+            }
         }
     }
 
@@ -526,6 +608,10 @@ public final class SecurityCoordinator: ObservableObject {
                     } else {
                         actionTaken = nil // System LaunchDaemon requires admin confirmation
                     }
+                case .clearClipboard:
+                    clipboardGuardService.clearClipboard()
+                    actionTaken = "자동 대응 완료: 악성 ClickFix 명령이 포함된 클립보드를 즉시 비웠습니다"
+                    resolved = true
                 case .blockIP, .none:
                     // PF firewall modification requires macOS admin authorization dialog
                     actionTaken = nil
@@ -579,6 +665,9 @@ public final class SecurityCoordinator: ObservableObject {
             if let item = persistenceItems.first(where: { $0.path == path }) {
                 await disablePersistence(item)
             }
+        case .clearClipboard:
+            clipboardGuardService.clearClipboard()
+            showBanner("악성 명령이 감지된 클립보드를 안전하게 비웠습니다.")
         case .none:
             break
         }
@@ -720,6 +809,11 @@ public final class SecurityCoordinator: ObservableObject {
         } catch {
             showBanner("테스트 파일 생성 실패: \(error.localizedDescription)")
         }
+    }
+
+    public func clearMalwareScanCache() {
+        malwareService.clearScanCache()
+        showBanner("파일 검사 캐시를 초기화했습니다. 다음 검사 시 모든 파일을 새로 해시 검증합니다.")
     }
 
     public func cancelScan() {

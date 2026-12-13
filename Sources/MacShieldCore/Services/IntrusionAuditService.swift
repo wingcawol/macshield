@@ -14,8 +14,11 @@ public final class IntrusionAuditService: Sendable {
         async let ssh = checkRemoteLogin()
         async let screenSharing = checkScreenSharing()
         async let xprotect = checkXProtect()
+        async let hosts = checkHostsFile()
+        async let sshKeys = checkSSHAuthorizedKeys()
+        async let proxy = checkSystemProxy()
 
-        return await [sip, fileVault, gatekeeper, firewall, stealth, ssh, screenSharing, xprotect]
+        return await [sip, fileVault, gatekeeper, firewall, stealth, ssh, screenSharing, xprotect, hosts, sshKeys, proxy]
     }
 
     private func checkSIP() async -> SecurityAuditItem {
@@ -175,6 +178,131 @@ public final class IntrusionAuditService: Sendable {
         )
     }
 
+    private func checkHostsFile() async -> SecurityAuditItem {
+        let content = (try? String(contentsOfFile: "/etc/hosts", encoding: .utf8)) ?? ""
+        let suspicious = Self.findSuspiciousHostsEntries(content)
+        if suspicious.isEmpty {
+            return SecurityAuditItem(
+                id: "hosts",
+                category: "네트워크 변조",
+                title: "/etc/hosts DNS 하이재킹 점검",
+                status: .pass,
+                currentValue: "정상 (의심 리다이렉션 없음)",
+                recommendation: "주요 보안·금융·클라우드 도메인이 변조되지 않았습니다.",
+                weight: 5,
+                fixAction: nil
+            )
+        }
+        return SecurityAuditItem(
+            id: "hosts",
+            category: "네트워크 변조",
+            title: "/etc/hosts DNS 하이재킹 점검",
+            status: .fail,
+            currentValue: "의심 항목 \(suspicious.count)건 (\(suspicious.prefix(2).joined(separator: ", ")))",
+            recommendation: "/etc/hosts에 주요 도메인이 외부 IP로 강제 연결되어 있습니다. 피싱/업데이트 차단 악성코드 여부를 확인하세요.",
+            weight: 10,
+            fixAction: nil
+        )
+    }
+
+    public static func findSuspiciousHostsEntries(_ content: String) -> [String] {
+        let protectedDomains = [
+            "apple.com", "icloud.com", "google.com", "github.com", "virustotal.com",
+            "malwarebytes.com", "abuse.ch", "binance.com", "coinbase.com", "upbit.com", "bithumb.com"
+        ]
+        var hits: [String] = []
+        for rawLine in content.components(separatedBy: .newlines) {
+            let line = rawLine.trimmingCharacters(in: .whitespaces)
+            if line.isEmpty || line.hasPrefix("#") { continue }
+            let tokens = line.split(whereSeparator: { $0 == " " || $0 == "\t" }).map(String.init)
+            guard tokens.count >= 2 else { continue }
+            let ip = tokens[0]
+            for domain in tokens.dropFirst() {
+                let lowerDom = domain.lowercased()
+                if protectedDomains.contains(where: { lowerDom == $0 || lowerDom.hasSuffix(".\($0)") }) {
+                    hits.append("\(ip) -> \(domain)")
+                }
+            }
+        }
+        return hits
+    }
+
+    private func checkSSHAuthorizedKeys() async -> SecurityAuditItem {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let authKeysPath = "\(home)/.ssh/authorized_keys"
+        guard let content = try? String(contentsOfFile: authKeysPath, encoding: .utf8) else {
+            return SecurityAuditItem(
+                id: "sshkeys",
+                category: "원격 침투 점검",
+                title: "SSH authorized_keys 무단 키 점검",
+                status: .pass,
+                currentValue: "등록된 원격 접속 키 없음",
+                recommendation: "비밀번호 없는 SSH 백도어 키가 등록되어 있지 않습니다.",
+                weight: 5,
+                fixAction: nil
+            )
+        }
+        let keys = content.components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty && !$0.hasPrefix("#") }
+        if keys.isEmpty {
+            return SecurityAuditItem(
+                id: "sshkeys",
+                category: "원격 침투 점검",
+                title: "SSH authorized_keys 무단 키 점검",
+                status: .pass,
+                currentValue: "등록된 원격 접속 키 없음",
+                recommendation: "비밀번호 없는 SSH 백도어 키가 등록되어 있지 않습니다.",
+                weight: 5,
+                fixAction: nil
+            )
+        }
+        return SecurityAuditItem(
+            id: "sshkeys",
+            category: "원격 침투 점검",
+            title: "SSH authorized_keys 무단 키 점검",
+            status: .warning,
+            currentValue: "SSH 공개키 \(keys.count)개 등록됨",
+            recommendation: "~/.ssh/authorized_keys에 본인이 등록하지 않은 외부 키가 없는지 확인하세요.",
+            weight: 5,
+            fixAction: nil
+        )
+    }
+
+    private func checkSystemProxy() async -> SecurityAuditItem {
+        let res = await CommandRunner.run("/usr/sbin/scutil", arguments: ["--proxy"])
+        let out = res.stdout
+        let httpOn = out.contains("HTTPEnable : 1")
+        let httpsOn = out.contains("HTTPSEnable : 1")
+        let socksOn = out.contains("SOCKSEnable : 1")
+        if httpOn || httpsOn || socksOn {
+            var active: [String] = []
+            if httpOn { active.append("HTTP") }
+            if httpsOn { active.append("HTTPS") }
+            if socksOn { active.append("SOCKS") }
+            return SecurityAuditItem(
+                id: "proxy",
+                category: "트래픽 가로채기",
+                title: "시스템 프록시 하이재킹 점검",
+                status: .warning,
+                currentValue: "활성 프록시 감지 (\(active.joined(separator: "/")))",
+                recommendation: "직접 설정한 VPN·개발 프록시가 아니라면 트래픽 감청 악성코드일 수 있으므로 네트워크 설정에서 해제하세요.",
+                weight: 5,
+                fixAction: nil
+            )
+        }
+        return SecurityAuditItem(
+            id: "proxy",
+            category: "트래픽 가로채기",
+            title: "시스템 프록시 하이재킹 점검",
+            status: .pass,
+            currentValue: "비활성 (정상)",
+            recommendation: "의심스러운 시스템 프록시 가로채기 설정이 없습니다.",
+            weight: 5,
+            fixAction: nil
+        )
+    }
+
     public func applyHardening(_ action: HardeningAction) async -> (Bool, String) {
         switch action {
         case .enableFirewall:
@@ -270,6 +398,14 @@ public final class IntrusionAuditService: Sendable {
         // Inspect shell startup profiles for malicious injections
         let shellItems = inspectShellProfiles(home: home)
         items.append(contentsOf: shellItems)
+
+        // Inspect Authorization / SecurityAgentPlugins (classic root/login persistence)
+        let pluginItems = await inspectSecurityAgentPlugins()
+        items.append(contentsOf: pluginItems)
+
+        // Inspect high-risk Chromium browser extensions (Chrome, Brave, Arc, Edge, Vivaldi)
+        let extItems = inspectBrowserExtensions(home: home)
+        items.append(contentsOf: extItems)
 
         return items.sorted { lhs, rhs in
             if lhs.riskLevel != rhs.riskLevel {
@@ -465,6 +601,114 @@ public final class IntrusionAuditService: Sendable {
         return findings
     }
 
+    private func inspectSecurityAgentPlugins() async -> [PersistenceItem] {
+        let dir = "/Library/Security/SecurityAgentPlugins"
+        guard let entries = try? FileManager.default.contentsOfDirectory(atPath: dir) else { return [] }
+        var result: [PersistenceItem] = []
+        for entry in entries where entry.hasSuffix(".bundle") {
+            let fullPath = "\(dir)/\(entry)"
+            let (signStatus, auth) = await CodeSignVerifier.shared.verify(path: fullPath)
+            let risk: ThreatSeverity = signStatus.isTrusted ? .low : .high
+            let reasons = signStatus.isTrusted
+                ? ["macOS 로그인 인증 플러그인 등록됨 (\(auth))"]
+                : ["미검증/미서명 macOS 로그인 인증 플러그인 — 비밀번호 가로채기 백도어 위험"]
+            result.append(PersistenceItem(
+                id: fullPath,
+                label: entry,
+                path: fullPath,
+                domain: .securityPlugin,
+                program: fullPath,
+                runAtLoad: true,
+                keepAlive: true,
+                codeSignStatus: signStatus,
+                riskLevel: risk,
+                riskReasons: reasons
+            ))
+        }
+        return result
+    }
+
+    private func inspectBrowserExtensions(home: String) -> [PersistenceItem] {
+        let browserRoots: [(String, String)] = [
+            ("Chrome", "\(home)/Library/Application Support/Google/Chrome/Default/Extensions"),
+            ("Brave", "\(home)/Library/Application Support/BraveSoftware/Brave-Browser/Default/Extensions"),
+            ("Arc", "\(home)/Library/Application Support/Arc/User Data/Default/Extensions"),
+            ("Edge", "\(home)/Library/Application Support/Microsoft Edge/Default/Extensions"),
+            ("Vivaldi", "\(home)/Library/Application Support/Vivaldi/Default/Extensions")
+        ]
+
+        var findings: [PersistenceItem] = []
+        let fm = FileManager.default
+
+        for (browser, root) in browserRoots {
+            guard let extIDs = try? fm.contentsOfDirectory(atPath: root) else { continue }
+            for extID in extIDs where !extID.hasPrefix(".") {
+                let extDir = "\(root)/\(extID)"
+                guard let versions = try? fm.contentsOfDirectory(atPath: extDir) else { continue }
+                guard let latestVer = versions.filter({ !$0.hasPrefix(".") }).sorted().last else { continue }
+                let manifestPath = "\(extDir)/\(latestVer)/manifest.json"
+                guard let data = try? Data(contentsOf: URL(fileURLWithPath: manifestPath)) else { continue }
+
+                if let hit = Self.evaluateBrowserExtensionManifest(data: data, browserName: browser, extID: extID, manifestPath: manifestPath) {
+                    findings.append(hit)
+                }
+            }
+        }
+        return findings
+    }
+
+    public static func evaluateBrowserExtensionManifest(
+        data: Data,
+        browserName: String,
+        extID: String,
+        manifestPath: String
+    ) -> PersistenceItem? {
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        let rawName = (json["name"] as? String) ?? extID
+        let displayName = rawName.hasPrefix("__MSG_") ? "\(browserName) 확장 (\(extID.prefix(10)))" : "\(browserName): \(rawName)"
+
+        var perms = Set((json["permissions"] as? [String]) ?? [])
+        let hostPerms = Set((json["host_permissions"] as? [String]) ?? [])
+        perms.formUnion(hostPerms)
+
+        let hasAllURLs = perms.contains("<all_urls>") || perms.contains("http://*/*") || perms.contains("https://*/*") || perms.contains("*://*/*")
+        let hasCookies = perms.contains("cookies")
+        let hasWebRequest = perms.contains("webRequest") || perms.contains("webRequestBlocking")
+        let hasNative = perms.contains("nativeMessaging")
+        let hasDebugger = perms.contains("debugger")
+        let hasClipboard = perms.contains("clipboardRead")
+
+        var reasons: [String] = []
+        var severity: ThreatSeverity = .info
+
+        if hasDebugger && hasAllURLs {
+            severity = .high
+            reasons.append("모든 웹사이트 접근(<all_urls>) + 브라우저 디버거 권한(세션·입력 탈취 위험)")
+        } else if hasAllURLs && hasCookies && (hasWebRequest || hasNative || hasClipboard) {
+            severity = .medium
+            var combo: [String] = ["전체 사이트(<all_urls>)", "쿠키(cookies)"]
+            if hasWebRequest { combo.append("트래픽 감청(webRequest)") }
+            if hasNative { combo.append("로컬 앱 실행(nativeMessaging)") }
+            if hasClipboard { combo.append("클립보드 읽기(clipboardRead)") }
+            reasons.append("과도한 브라우저 권한 조합: \(combo.joined(separator: " + "))")
+        }
+
+        guard severity >= .medium else { return nil }
+
+        return PersistenceItem(
+            id: manifestPath,
+            label: displayName,
+            path: manifestPath,
+            domain: .browserExtension,
+            program: "Extension ID: \(extID) (권한: \(perms.sorted().prefix(6).joined(separator: ", ")))",
+            runAtLoad: true,
+            keepAlive: true,
+            codeSignStatus: .unknown,
+            riskLevel: severity,
+            riskReasons: reasons
+        )
+    }
+
     public func disablePersistenceItem(_ item: PersistenceItem) async -> (Bool, String) {
         switch item.domain {
         case .userLaunchAgent:
@@ -486,8 +730,8 @@ public final class IntrusionAuditService: Sendable {
             return res.succeeded
                 ? (true, "관리자 권한으로 \(item.label) 항목을 비활성화했습니다.")
                 : (false, "비활성화 실패: \(res.stderr)")
-        case .cronJob, .shellProfile:
-            return (false, "Cron/셸 스크립트는 수동 확인 후 편집하는 것이 안전합니다 (\(item.path)).")
+        case .cronJob, .shellProfile, .securityPlugin, .browserExtension:
+            return (false, "해당 항목(\(item.domain.rawValue))은 브라우저 확장 관리 또는 수동 확인 후 제거하는 것이 안전합니다 (\(item.path)).")
         }
     }
 
@@ -581,10 +825,18 @@ public final class IntrusionAuditService: Sendable {
             elevate(.critical, reason: "암호화폐 무단 채굴기(Cryptominer) 시그니처 탐지")
         }
 
-        // Credential / Keychain harvesting
+        // Credential / Keychain / Notes / TCC harvesting (AMOS v2, Banshee, Odyssey, Cuckoo)
         if lowerArgs.contains("security dump-keychain") ||
+            lowerArgs.contains("chrome safe storage") ||
+            lowerArgs.contains("notestore.sqlite") ||
+            lowerArgs.contains("tccutil reset") ||
             (lowerArgs.contains("osascript") && lowerArgs.contains("display dialog") && lowerArgs.contains("password")) {
-            elevate(.high, reason: "키체인 또는 시스템 비밀번호 탈취 시도 의심")
+            elevate(.high, reason: "키체인·브라우저 저장소·Apple 메모 또는 TCC 권한 탈취 시도 의심")
+        }
+
+        // DYLD_INSERT_LIBRARIES injection from temp/shared
+        if lowerArgs.contains("dyld_insert_libraries=") && (lowerArgs.contains("/tmp/") || lowerArgs.contains("/users/shared/")) {
+            elevate(.critical, reason: "임시 경로 악성 라이브러리 강제 주입(DYLD_INSERT_LIBRARIES) 탐지")
         }
 
         // Execution from /tmp or /Users/Shared

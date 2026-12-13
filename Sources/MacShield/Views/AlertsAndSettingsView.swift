@@ -368,6 +368,14 @@ struct SettingsView: View {
                             get: { coordinator.settings.monitorDownloadsEnabled },
                             set: { val in coordinator.updateSettings { $0.monitorDownloadsEnabled = val } }
                         ))
+                        Toggle("새 DMG / 외장 볼륨(/Volumes) 마운트 자동 검사", isOn: Binding(
+                            get: { coordinator.settings.monitorVolumesEnabled },
+                            set: { val in coordinator.updateSettings { $0.monitorVolumesEnabled = val } }
+                        ))
+                        Toggle("클립보드 가드 (ClickFix 악성 셸 명령 복사 실시간 차단)", isOn: Binding(
+                            get: { coordinator.settings.clipboardGuardEnabled },
+                            set: { val in coordinator.updateSettings { $0.clipboardGuardEnabled = val } }
+                        ))
                         Toggle("위협 인텔리전스 피드(악성 IP·해시) 자동 동기화", isOn: Binding(
                             get: { coordinator.settings.autoSyncThreatIntel },
                             set: { val in coordinator.updateSettings { $0.autoSyncThreatIntel = val } }

@@ -135,7 +135,9 @@ public final class ExternalEnginesService: @unchecked Sendable {
 
     public func ensureDefaultYaraRules() {
         try? FileManager.default.createDirectory(at: rulesDirectory, withIntermediateDirectories: true)
-        if !FileManager.default.fileExists(atPath: defaultYaraRuleURL.path) {
+        let existing = (try? String(contentsOf: defaultYaraRuleURL, encoding: .utf8)) ?? ""
+        // Upgrade built-in ruleset automatically when new ruleset revision is shipped
+        if !existing.contains("MacShield-Ruleset-v2") {
             try? Self.builtInMacOSYaraRules.write(to: defaultYaraRuleURL, atomically: true, encoding: .utf8)
         }
     }
@@ -207,16 +209,17 @@ public final class ExternalEnginesService: @unchecked Sendable {
         let ascii = String(decoding: slice.map { ($0 >= 0x20 && $0 <= 0x7E) ? $0 : 0x20 }, as: UTF8.self)
         let lower = ascii.lowercased()
 
-        // 1. Compiled macOS Infostealer (AMOS / Atomic / Poseidon pattern)
-        let walletMarkers = ["metamask", "exodus", "electrum", "coinomi", "binance", "phantom"]
+        // 1. Compiled macOS Infostealer (AMOS v2 / Banshee / Odyssey / Poseidon / Cuckoo pattern)
+        let walletMarkers = ["metamask", "exodus", "electrum", "coinomi", "binance", "phantom", "tronlink", "ledger live"]
         let walletHits = walletMarkers.filter { lower.contains($0) }.count
-        let hasBrowserOrKeychain = lower.contains("login data") || lower.contains("keychain") || lower.contains("cookies.binarycookies")
+        let hasBrowserOrKeychain = lower.contains("login data") || lower.contains("keychain") || lower.contains("cookies.binarycookies") || lower.contains("chrome safe storage")
+        let hasNotesOrSafari = lower.contains("notestore.sqlite") || lower.contains("local extension settings")
         let hasCredPhish = lower.contains("osascript") && lower.contains("display dialog") && lower.contains("password")
-        if walletHits >= 2 && hasBrowserOrKeychain {
+        if (walletHits >= 2 && hasBrowserOrKeychain) || (hasBrowserOrKeychain && hasNotesOrSafari && lower.contains("curl")) {
             return (
                 "Stealer.MacOS.MachOInfoStealer",
                 .critical,
-                "컴파일된 Mach-O 바이너리 내부에서 다수 암호화폐 지갑 및 키체인/브라우저 탈취 시그니처가 발견되었습니다."
+                "컴파일된 Mach-O 바이너리 내부에서 암호화폐 지갑·브라우저·키체인·Apple 메모 탈취 시그니처(AMOS/Banshee류)가 발견되었습니다."
             )
         }
         if hasCredPhish && hasBrowserOrKeychain {
@@ -255,27 +258,48 @@ public final class ExternalEnginesService: @unchecked Sendable {
 
     public static let builtInMacOSYaraRules = """
     /*
-     * MacShield Curated macOS YARA Ruleset
+     * MacShield Curated macOS YARA Ruleset (MacShield-Ruleset-v2)
+     * Covers AMOS v2, Banshee, Odyssey, Cuckoo, Reverse Shells, Cryptominers, Keyloggers, Ransomware.
      * Drop additional .yar/.yara files into ~/.macshield/rules/ to extend detection.
      */
 
-    rule MacOS_Infostealer_AMOS_Pattern {
+    rule MacOS_Infostealer_AMOS_Banshee_Odyssey {
         meta:
-            description = "Detects macOS infostealers harvesting Keychain, browser Login Data, and crypto wallets"
+            description = "Detects AMOS/Banshee/Odyssey macOS infostealers targeting Keychain, Chrome Safe Storage, Apple Notes, and wallets"
             severity = "critical"
         strings:
             $osascript = "osascript" ascii nocase
             $dialog = "display dialog" ascii nocase
             $hidden = "hidden answer" ascii nocase
             $keychain = "Keychain" ascii nocase
+            $chrome_safe = "Chrome Safe Storage" ascii nocase
+            $notes_db = "NoteStore.sqlite" ascii nocase
             $login_data = "Login Data" ascii nocase
             $w1 = "MetaMask" ascii nocase
             $w2 = "Exodus" ascii nocase
             $w3 = "Electrum" ascii nocase
-            $w4 = "Atomic" ascii nocase
+            $w4 = "Phantom" ascii nocase
+            $w5 = "Ledger Live" ascii nocase
         condition:
-            ($osascript and $dialog and $hidden and ($keychain or $login_data)) or
-            (2 of ($w*) and $login_data and $keychain)
+            ($osascript and $dialog and $hidden and ($keychain or $login_data or $chrome_safe)) or
+            (2 of ($w*) and ($login_data or $chrome_safe) and ($keychain or $notes_db))
+    }
+
+    rule MacOS_Stealer_Archive_Exfil {
+        meta:
+            description = "Detects archive-and-exfiltrate scripts staging user data via zip/ditto and curl -F / Telegram"
+            severity = "critical"
+        strings:
+            $arch1 = "ditto -c -k" ascii
+            $arch2 = "zip -r" ascii
+            $ex1 = "curl -F" ascii
+            $ex2 = "api.telegram.org/bot" ascii nocase
+            $ex3 = "discord.com/api/webhooks" ascii nocase
+            $t1 = "NoteStore.sqlite" ascii nocase
+            $t2 = "Login Data" ascii nocase
+            $t3 = "keychain-db" ascii nocase
+        condition:
+            any of ($arch*) and any of ($ex*) and any of ($t*)
     }
 
     rule MacOS_ReverseShell_Payload {

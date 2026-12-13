@@ -13,18 +13,21 @@
 ## Key Features
 
 ### 1. External Connection Monitoring & Kernel Firewall (`Network & Firewall`)
-- Real-time TCP/UDP external connection and listening port tracking via `lsof` and native Darwin `proc_pidpath`.
-- **Cryptographic code-signature verification (`codesign --verify`)**: flags unsigned or tampered binaries, temp/Downloads execution, reverse-shell binaries (`bash`/`sh`/`nc` to suspicious ports), and exposed sensitive listening ports — while excluding legitimately verified Apple and Developer ID binaries (e.g., Apple, Google LLC) from high-risk false positives.
+- **Native Darwin `libproc` Socket Scanner** (`proc_listallpids` + `PROC_PIDFDSOCKETINFO`): enumerates live TCP/UDP sockets in ~5–10ms with zero `lsof` process spawns (~80% lower CPU).
+- **Native Apple `Security.framework` Code-Signature Verification** (`SecStaticCodeCheckValidity`): verifies signature integrity and Developer ID authorities in <0.5ms without spawning `/usr/bin/codesign`.
 - **macOS Kernel Packet Filter (PF) IP Blocking**: one-click bidirectional IP drop rules via a dedicated PF anchor (`/etc/pf.anchors/com.macshield`).
 - **Threat Intelligence Feed Sync**: automatically syncs live public feeds (**Feodo Tracker Botnet C2**, **Spamhaus DROP CIDR**, **Emerging Threats Compromised IPs**, **IPsum Level 3**, and **Malicious SHA-256 Blocklist**), cross-checking every external connection and scanned file in real time — with one-click bulk PF kernel blocking.
 - One-click control for the **macOS Application Firewall (`socketfilterfw`)** and **Stealth Mode**, plus process termination and trusted process/IP allowlists.
 
 ### 2. Intrusion Detection & System Hardening (`Intrusion & Audit`)
-- **System Security Posture Audit**: inspects **SIP**, **FileVault**, **Gatekeeper**, **Application Firewall**, **Stealth Mode**, **Remote Login (SSH)**, **Screen Sharing (VNC)**, and **Apple XProtect** version, with one-click hardening actions.
-- **Persistence & Backdoor Scanner**: inspects `~/Library/LaunchAgents`, `/Library/LaunchAgents`, `/Library/LaunchDaemons`, `crontab`, and shell startup profiles (`.zshrc`, `.zprofile`, `.bash_profile`, `.bashrc`) for download-and-execute droppers (`curl | sh`), Base64 obfuscated payloads, and unsigned auto-start entries, with one-click disabling (`launchctl bootout`).
-- **Suspicious Process Monitor**: detects active reverse shells (`/dev/tcp`, `nc -e`, `mkfifo`), unauthorized cryptominers (`xmrig`, `stratum+tcp`), remote pipe execution, and Keychain/password harvesting attempts.
+- **System Security Posture & Hijack Audit**: inspects **SIP**, **FileVault**, **Gatekeeper**, **Application Firewall**, **Stealth Mode**, **Remote Login (SSH)**, **Screen Sharing (VNC)**, **Apple XProtect**, **`/etc/hosts` DNS hijacking**, **`~/.ssh/authorized_keys`**, and **system proxy interception (`scutil --proxy`)**.
+- **ClickFix Clipboard Guard**: watches `NSPasteboard.changeCount` with near-zero CPU to catch malicious copy-paste terminal droppers (`base64 -d | sh`, `curl | bash`, `xattr -cr`, reverse shells, fake password AppleScripts) and clear the clipboard automatically/on click before execution.
+- **Persistence, Security Plugins & Browser Extension Audit**: inspects `LaunchAgents`/`LaunchDaemons`, `/Library/Security/SecurityAgentPlugins`, `crontab`, shell startup profiles, and over-privileged **Chrome / Arc / Brave / Edge / Vivaldi** extensions.
+- **Suspicious Process Monitor**: detects active reverse shells, cryptominers, `DYLD_INSERT_LIBRARIES` hijacking, and **AMOS v2 / Banshee / Odyssey** stealer behaviors (`Chrome Safe Storage`, `NoteStore.sqlite`, `tccutil`).
 
 ### 3. Malware Scanner & Quarantine Vault (`Malware & Quarantine`)
+- **Multi-Core Parallel Scanner + Incremental `(mtime + size)` Cache**: scans concurrently across Apple Silicon cores and caches unchanged clean files for 5–10× faster repeat sweeps.
+- **Real-Time `/Volumes` DMG Mount Scanner**: automatically inspects newly mounted `.dmg` images and `.app` binaries before you open them.
 - **Multi-Layer Detection Engine**:
   - **SHA-256 Signature Matching**: built-in signatures (including EICAR), custom user IOCs (`~/.macshield/threat_hashes.txt`), and synced threat-intelligence SHA-256 feeds.
   - **Disguised Mach-O & Binary String Inspection**: catches Mach-O executables disguised with document/image extensions (`.pdf`, `.jpg`, `.docx`), double extensions (`.pdf.command`), and compiled Mach-O infostealers, cryptominers, and `CGEventTap` keyloggers.

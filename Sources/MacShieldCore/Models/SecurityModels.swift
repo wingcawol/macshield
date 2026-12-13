@@ -260,6 +260,8 @@ public enum PersistenceDomain: String, Codable, Sendable {
     case userLaunchAgent = "사용자 LaunchAgent"
     case globalLaunchAgent = "전역 LaunchAgent"
     case globalLaunchDaemon = "시스템 LaunchDaemon"
+    case securityPlugin = "인증 플러그인"
+    case browserExtension = "브라우저 확장프로그램"
     case cronJob = "Cron 작업"
     case shellProfile = "셸 시작 스크립트"
 }
@@ -461,6 +463,7 @@ public enum AlertActionKind: Codable, Hashable, Sendable {
     case terminateAndBlock(Int32, String, String)
     case quarantineFile(String, String)
     case inspectPersistence(String)
+    case clearClipboard
     case none
 }
 
@@ -634,6 +637,8 @@ public struct ShieldSettings: Codable, Sendable {
     public var monitorNetworkEnabled: Bool
     public var monitorPersistenceEnabled: Bool
     public var monitorDownloadsEnabled: Bool
+    public var monitorVolumesEnabled: Bool
+    public var clipboardGuardEnabled: Bool
     public var notificationsEnabled: Bool
     public var autoSyncThreatIntel: Bool
     public var autoCheckUpdates: Bool
@@ -647,6 +652,8 @@ public struct ShieldSettings: Codable, Sendable {
         monitorNetworkEnabled: Bool = true,
         monitorPersistenceEnabled: Bool = true,
         monitorDownloadsEnabled: Bool = true,
+        monitorVolumesEnabled: Bool = true,
+        clipboardGuardEnabled: Bool = true,
         notificationsEnabled: Bool = true,
         autoSyncThreatIntel: Bool = true,
         autoCheckUpdates: Bool = true,
@@ -659,6 +666,8 @@ public struct ShieldSettings: Codable, Sendable {
         self.monitorNetworkEnabled = monitorNetworkEnabled
         self.monitorPersistenceEnabled = monitorPersistenceEnabled
         self.monitorDownloadsEnabled = monitorDownloadsEnabled
+        self.monitorVolumesEnabled = monitorVolumesEnabled
+        self.clipboardGuardEnabled = clipboardGuardEnabled
         self.notificationsEnabled = notificationsEnabled
         self.autoSyncThreatIntel = autoSyncThreatIntel
         self.autoCheckUpdates = autoCheckUpdates
@@ -669,9 +678,9 @@ public struct ShieldSettings: Codable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case responseMode, realtimeProtectionEnabled, monitorNetworkEnabled,
-             monitorPersistenceEnabled, monitorDownloadsEnabled, notificationsEnabled,
-             autoSyncThreatIntel, autoCheckUpdates, networkPollIntervalSeconds,
-             trustedProcessNames, trustedIPs
+             monitorPersistenceEnabled, monitorDownloadsEnabled, monitorVolumesEnabled,
+             clipboardGuardEnabled, notificationsEnabled, autoSyncThreatIntel,
+             autoCheckUpdates, networkPollIntervalSeconds, trustedProcessNames, trustedIPs
     }
 
     public init(from decoder: Decoder) throws {
@@ -681,6 +690,8 @@ public struct ShieldSettings: Codable, Sendable {
         self.monitorNetworkEnabled = try c.decodeIfPresent(Bool.self, forKey: .monitorNetworkEnabled) ?? true
         self.monitorPersistenceEnabled = try c.decodeIfPresent(Bool.self, forKey: .monitorPersistenceEnabled) ?? true
         self.monitorDownloadsEnabled = try c.decodeIfPresent(Bool.self, forKey: .monitorDownloadsEnabled) ?? true
+        self.monitorVolumesEnabled = try c.decodeIfPresent(Bool.self, forKey: .monitorVolumesEnabled) ?? true
+        self.clipboardGuardEnabled = try c.decodeIfPresent(Bool.self, forKey: .clipboardGuardEnabled) ?? true
         self.notificationsEnabled = try c.decodeIfPresent(Bool.self, forKey: .notificationsEnabled) ?? true
         self.autoSyncThreatIntel = try c.decodeIfPresent(Bool.self, forKey: .autoSyncThreatIntel) ?? true
         self.autoCheckUpdates = try c.decodeIfPresent(Bool.self, forKey: .autoCheckUpdates) ?? true

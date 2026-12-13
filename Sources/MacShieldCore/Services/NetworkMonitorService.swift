@@ -37,10 +37,17 @@ public final class NetworkMonitorService: Sendable {
         threatIntel: ThreatIntelService? = nil,
         remoteRules: RemoteSecurityRules? = nil
     ) async -> [NetworkConnection] {
-        let result = await CommandRunner.run("/usr/sbin/lsof", arguments: ["-nP", "-iTCP", "-iUDP"], timeout: 10.0)
-        guard !result.stdout.isEmpty else { return [] }
+        // High-speed native Darwin libproc socket scan (zero lsof fork/exec overhead),
+        // with automatic fallback to lsof if native returns empty.
+        var parsedRows = await Task.detached(priority: .userInitiated) {
+            NativeSocketScanner.listAllSockets()
+        }.value
 
-        let parsedRows = Self.parseLsofOutput(result.stdout)
+        if parsedRows.isEmpty {
+            let result = await CommandRunner.run("/usr/sbin/lsof", arguments: ["-nP", "-iTCP", "-iUDP"], timeout: 10.0)
+            guard !result.stdout.isEmpty else { return [] }
+            parsedRows = Self.parseLsofOutput(result.stdout)
+        }
         var connections: [NetworkConnection] = []
         connections.reserveCapacity(parsedRows.count)
 
