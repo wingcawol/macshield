@@ -824,6 +824,14 @@ public final class SecurityCoordinator: ObservableObject {
     ) -> String? {
         switch alert.pendingAction {
         case .killProcess(let pid, let name):
+            let extractedCmd = extractCommandLine(from: alert.details)
+            let lowerCmd = extractedCmd.lowercased()
+            // Clear historical false-positive cryptominer alerts caused by git commit / gh release heredoc text
+            if alert.details.contains("암호화폐 무단 채굴기") &&
+                (lowerCmd.contains("git commit -m") || lowerCmd.contains("gh release create") || lowerCmd.contains("gh issue ")) &&
+                !lowerCmd.contains("stratum+tcp://") && !lowerCmd.contains("stratum+ssl://") {
+                return "최신 보안 규칙(v\(appVersion)) 재검사 결과 커밋·릴리스 노트 히어독 오탐으로 확인되어 자동 해소됨"
+            }
             // Never auto-clear critical reverse shells or cryptominers unless explicitly trusted by user
             if alert.severity == .critical && !trustedProcesses.contains(name) {
                 return nil
@@ -832,7 +840,6 @@ public final class SecurityCoordinator: ObservableObject {
                 return "신뢰 프로세스(\(name)) 규칙 적용으로 자동 해소됨"
             }
 
-            let extractedCmd = extractCommandLine(from: alert.details)
             let extractedPath = extractTempPath(from: alert.details) ?? (CommandRunner.isProcessAlive(pid: pid) ? CommandRunner.processPath(for: pid) : "")
             let lowerName = name.lowercased()
             let nonShellCLIs = IntrusionAuditService.builtInNonShellTextCLIs.union(
@@ -845,7 +852,6 @@ public final class SecurityCoordinator: ObservableObject {
             }
 
             // 2. Shell command truncated at 140 chars in older logs, clearly running git commit / gh release/issue/pr
-            let lowerCmd = extractedCmd.lowercased()
             if alert.details.contains("원격 스크립트 다운로드 후 즉시 실행") &&
                 !lowerCmd.contains("curl ") && !lowerCmd.contains("wget ") &&
                 (lowerCmd.contains("git commit") || lowerCmd.contains("gh release") || lowerCmd.contains("gh issue") || lowerCmd.contains("gh pr")) {

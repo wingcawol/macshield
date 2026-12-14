@@ -1008,10 +1008,25 @@ public final class IntrusionAuditService: Sendable {
         return suspicious.sorted { $0.riskLevel > $1.riskLevel }
     }
 
-    /// Strips text-payload arguments (release notes, PR/issue bodies, commit messages, heredocs)
-    /// so documentation strings mentioning `curl | sh` do not trigger false-positive shell execution alerts.
+    /// Strips text-payload arguments (release notes, PR/issue bodies, commit messages, `$(cat <<EOF...)` heredocs)
+    /// so documentation strings mentioning `curl | sh` or `xmrig` do not trigger false-positive shell execution alerts.
     public static func stripTextFlagPayloads(from commandLine: String) -> String {
         var text = commandLine
+
+        // 0. Remove `$(cat <<'EOF' ... EOF)` text substitutions (e.g. `gh release create --notes "$(cat <<'EOF' ... EOF)"`)
+        //    which often contain nested double quotes and security terms like "xmrig" or "--donate-level".
+        //    Note: does NOT strip `bash <<EOF` / `sh <<EOF` executable heredocs!
+        let catHeredocPatterns = [
+            #""\$\(\s*cat\s+<<-?\s*['"]?([a-z0-9_]+)['"]?[\s\S]*?(?:\n|\\012)\1\s*\)""#,
+            #"\$\(\s*cat\s+<<-?\s*['"]?([a-z0-9_]+)['"]?[\s\S]*?(?:\n|\\012)\1\s*\)"#
+        ]
+        for pattern in catHeredocPatterns {
+            if let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) {
+                let range = NSRange(text.startIndex..<text.endIndex, in: text)
+                text = regex.stringByReplacingMatches(in: text, options: [], range: range, withTemplate: " ")
+            }
+        }
+
         // 1. Remove quoted values for text flags: -m "...", --notes "...", --body '...', --comment "...", --title "..."
         let quotedFlagPatterns = [
             #"(?:^|\s)(?:--notes|--body|--comment|--message|--title|--description|-m)(?:=|\s+)"[^"]*""#,

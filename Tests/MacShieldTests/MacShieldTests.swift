@@ -1516,4 +1516,36 @@ struct MacShieldTests {
         try "#!/bin/sh\n./xmrig -o pool.minexmr.com:4444 --donate-level 1\n".write(to: realMiner, atomically: true, encoding: .utf8)
         #expect(scanner.scanSingleFile(at: realMiner)?.threatName == "CoinMiner.MacOS.Cryptominer")
     }
+
+    @Test("v1.6.6 릴리스 노트 $(cat <<'EOF') 히어독 중첩 따옴표 오탐 차단 및 실제 채굴기 히어독 탐지 유지")
+    func testCatHeredocProcessFalsePositiveFixV166() {
+        // 1. gh release create with nested quotes ("xmrig", --donate-level) inside $(cat <<'EOF'...EOF) -> .info
+        let releaseCmd = """
+        zsh -c git add -A && git commit -m "fix(v1.6.5): tighten xmrig heuristic" && gh release create v1.6.5 --notes "$(cat <<'EOF'
+        Fixed false positive on "xmrig" and `--donate-level` in HTML docs.
+        EOF
+        )"
+        """
+        let (releaseRisk, _) = IntrusionAuditService.evaluateProcessRisk(
+            name: "zsh",
+            execPath: "/bin/zsh",
+            commandLine: releaseCmd,
+            cpuPercent: 1.0
+        )
+        #expect(releaseRisk == .info)
+
+        // 2. Real executable `bash <<EOF` running xmrig -> STILL caught as .critical!
+        let evilHeredoc = """
+        zsh -c bash <<EOF
+        ./xmrig -o stratum+tcp://pool.evil.com:3333 --donate-level 1
+        EOF
+        """
+        let (evilRisk, _) = IntrusionAuditService.evaluateProcessRisk(
+            name: "zsh",
+            execPath: "/bin/zsh",
+            commandLine: evilHeredoc,
+            cpuPercent: 5.0
+        )
+        #expect(evilRisk == .critical)
+    }
 }
