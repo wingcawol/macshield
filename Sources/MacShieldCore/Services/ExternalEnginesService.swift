@@ -191,8 +191,8 @@ public final class ExternalEnginesService: @unchecked Sendable {
     public func ensureDefaultYaraRules() {
         try? FileManager.default.createDirectory(at: rulesDirectory, withIntermediateDirectories: true)
         let existing = (try? String(contentsOf: defaultYaraRuleURL, encoding: .utf8)) ?? ""
-        // Automatically upgrade local YARA ruleset to v3.1 (fixes Python stdlib mkfifo false positives)
-        if !existing.contains("MacShield-Ruleset-v3.1") {
+        // Automatically upgrade local YARA ruleset to v3.2 (fixes ClickFix minified JS & Python stdlib false positives)
+        if !existing.contains("MacShield-Ruleset-v3.2") {
             try? Self.builtInMacOSYaraRules.write(to: defaultYaraRuleURL, atomically: true, encoding: .utf8)
         }
     }
@@ -313,7 +313,7 @@ public final class ExternalEnginesService: @unchecked Sendable {
 
     public static let builtInMacOSYaraRules = """
     /*
-     * MacShield Curated macOS YARA Ruleset (MacShield-Ruleset-v3.1)
+     * MacShield Curated macOS YARA Ruleset (MacShield-Ruleset-v3.2)
      * Covers AMOS v2, Banshee, Odyssey, Cuckoo, Reverse Shells, Cryptominers, Keyloggers, Ransomware.
      * Drop additional .yar/.yara files into ~/.macshield/rules/ to extend detection.
      */

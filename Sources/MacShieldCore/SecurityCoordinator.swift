@@ -1063,12 +1063,19 @@ public final class SecurityCoordinator: ObservableObject {
         if !settings.excludedScanPaths.contains(normalized) {
             updateSettings { $0.excludedScanPaths.append(normalized) }
         }
+        let excluded = settings.excludedScanPaths
+        malwareFindings.removeAll { MalwareScannerService.isPathExcluded($0.filePath, excludedPaths: excluded) }
         let cleared = reconcileUnresolvedAlerts()
         if cleared > 0 {
             showBanner("스캔 제외 폴더 추가: \(normalized) (관련 알림 \(cleared)건 자동 해소)")
         } else {
             showBanner("스캔 제외 폴더 추가: \(normalized)")
         }
+    }
+
+    public func clearMalwareFindings() {
+        malwareFindings.removeAll()
+        showBanner("최근 바이러스 검사 결과 목록을 비웠습니다.")
     }
 
     public func removeExcludedScanPath(_ path: String) {

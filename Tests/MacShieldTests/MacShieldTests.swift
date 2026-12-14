@@ -1440,4 +1440,34 @@ struct MacShieldTests {
         #expect(MalwareScannerService.isProtectedRuntimeOrIDEPath("/Users/minsu/Library/Application Support/Claude/vm_bundles/claudevm.bundle/rootfs.img"))
         #expect(MalwareScannerService.isProtectedRuntimeOrIDEPath("/Users/minsu/Library/Application Support/Antigravity IDE/User/workspaceStorage/abc/state.vscdb"))
     }
+
+    @Test("v1.6.4 YARA 중복 제거, .build/.cache/.npm/SQLite DB/ELF 바이너리 오탐 차단 검증")
+    func testYaraSkippedDirsDatabaseAndELFFilterV164() throws {
+        // 1. Skipped directory detection for YARA results
+        #expect(MalwareScannerService.hasSkippedDirectoryComponent("/Users/minsu/works/securty/.build/debug/MacShieldCore.o"))
+        #expect(MalwareScannerService.hasSkippedDirectoryComponent("/Users/minsu/.cache/codex-runtimes/node_modules/playwright-core/lib/coreBundle.js"))
+        #expect(MalwareScannerService.hasSkippedDirectoryComponent("/Users/minsu/.npm/_npx/123/node_modules/playwright-core/lib/coreBundle.js"))
+        #expect(MalwareScannerService.hasSkippedDirectoryComponent("/Users/minsu/Library/Caches/com.apple.python/triage.pyc"))
+        #expect(!MalwareScannerService.hasSkippedDirectoryComponent("/Users/minsu/Downloads/drop.sh"))
+        #expect(!MalwareScannerService.hasSkippedDirectoryComponent("/Users/minsu/.macshield/selftest/eicar_macshield_test.txt"))
+
+        // 2. Conversation SQLite DBs, compiler objects, and browser extensions protected
+        #expect(MalwareScannerService.isProtectedRuntimeOrIDEPath("/Users/minsu/.gemini/antigravity/conversations/cc8e933f.db"))
+        #expect(MalwareScannerService.isProtectedRuntimeOrIDEPath("/Users/minsu/.codex/thread_history_1.sqlite"))
+        #expect(MalwareScannerService.nonExecutableDataExtensions.contains("db"))
+        #expect(MalwareScannerService.nonExecutableDataExtensions.contains("sqlite"))
+        #expect(MalwareScannerService.nonExecutableDataExtensions.contains("o"))
+        #expect(MalwareScannerService.nonExecutableDataExtensions.contains("pyc"))
+        #expect(MalwareScannerService.nonExecutableDataExtensions.contains("swiftdoc"))
+
+        // 3. Linux ELF binary detection vs Mach-O
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("macshield-v164-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let elfFile = tmpDir.appendingPathComponent("claude-linux")
+        try Data([0x7F, 0x45, 0x4C, 0x46, 0x02, 0x01, 0x01, 0x00]).write(to: elfFile)
+        #expect(MalwareScannerService.isLinuxELFBinary(atPath: elfFile.path))
+        #expect(!MalwareScannerService.isLinuxELFBinary(atPath: "/bin/ls"))
+    }
 }

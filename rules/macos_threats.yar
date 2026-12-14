@@ -1,5 +1,5 @@
 /*
- * MacShield Cloud-Synced macOS YARA Ruleset (MacShield-Ruleset-v3.1)
+ * MacShield Cloud-Synced macOS YARA Ruleset (MacShield-Ruleset-v3.2)
  * Covers AMOS v2, Banshee, Odyssey, Cuckoo, ClickFix, DYLD Hijack, Reverse Shells, Cryptominers, Keyloggers, Ransomware.
  * Automatically synced every 6 hours by MacShield from https://raw.githubusercontent.com/wingcawol/macshield/main/rules/macos_threats.yar
  */
@@ -48,14 +48,16 @@ rule MacOS_ClickFix_Base64_Dropper {
         description = "Detects ClickFix obfuscated base64-to-shell dropper payloads"
         severity = "critical"
     strings:
-        $b1 = "base64 -d" ascii nocase
-        $b2 = "base64 --decode" ascii nocase
-        $p1 = "| sh" ascii nocase
-        $p2 = "| bash" ascii nocase
-        $p3 = "| zsh" ascii nocase
-        $p4 = "|sh" ascii nocase
+        $d1 = "base64 -d | sh" ascii nocase
+        $d2 = "base64 -d | bash" ascii nocase
+        $d3 = "base64 -d | zsh" ascii nocase
+        $d4 = "base64 --decode | sh" ascii nocase
+        $d5 = "base64 --decode | bash" ascii nocase
+        $d6 = "base64 --decode | zsh" ascii nocase
+        $d7 = "base64 -d|sh" ascii nocase
+        $d8 = "base64 -d|bash" ascii nocase
     condition:
-        any of ($b*) and any of ($p*)
+        any of ($d*)
 }
 
 rule MacOS_DYLD_Hijack_Loader {
