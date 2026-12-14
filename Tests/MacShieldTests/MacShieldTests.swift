@@ -1408,4 +1408,36 @@ struct MacShieldTests {
             details: "SHA-256 블랙리스트 일치"
         ))
     }
+
+    @Test("v1.6.3 MacShield 자기 탐지 차단, YARA/VM/IDE DB 제외 및 EICAR 자가진단 보존 검증")
+    func testSelfDetectionAndVMImageExclusionV163() throws {
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("macshield-v163-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let scanner = MalwareScannerService(storageDirectory: tmpDir.appendingPathComponent(".macshield"))
+
+        // 1. YARA rule files (.yar / .yara) -> never flagged!
+        let yarFile = tmpDir.appendingPathComponent("macos_threats.yar")
+        try ExternalEnginesService.builtInMacOSYaraRules.write(to: yarFile, atomically: true, encoding: .utf8)
+        #expect(scanner.scanSingleFile(at: yarFile) == nil)
+
+        // 2. Compiled Rust/Swift source defining EICAR test constant -> nil (NOT false-positive EICAR!)
+        let rustSigFile = tmpDir.appendingPathComponent("signature.rs")
+        try "pub const EICAR: &str = \"\(MalwareScannerService.eicarTestString)\";\n".write(to: rustSigFile, atomically: true, encoding: .utf8)
+        #expect(scanner.scanSingleFile(at: rustSigFile) == nil)
+
+        // 3. Real EICAR self-test file inside ~/.macshield/selftest/ -> STILL caught as .critical!
+        let eicarTest = try scanner.createEICARTestFile()
+        let eicarHit = scanner.scanSingleFile(at: eicarTest)
+        #expect(eicarHit?.threatName.contains("EICAR") == true)
+        #expect(eicarHit?.severity == .critical)
+
+        // 4. MacShield own binary + Colima VM disk + Claude VM image + IDE state.vscdb -> all protected!
+        #expect(MalwareScannerService.isOwnMacShieldBinary("/Users/minsu/works/securty/build/MacShield.app/Contents/MacOS/MacShield"))
+        #expect(MalwareScannerService.isProtectedRuntimeOrIDEPath("/Users/minsu/.macshield/rules/macshield_macos.yar"))
+        #expect(MalwareScannerService.isProtectedRuntimeOrIDEPath("/Users/minsu/.colima/_lima/_disks/colima/datadisk"))
+        #expect(MalwareScannerService.isProtectedRuntimeOrIDEPath("/Users/minsu/Library/Application Support/Claude/vm_bundles/claudevm.bundle/rootfs.img"))
+        #expect(MalwareScannerService.isProtectedRuntimeOrIDEPath("/Users/minsu/Library/Application Support/Antigravity IDE/User/workspaceStorage/abc/state.vscdb"))
+    }
 }
