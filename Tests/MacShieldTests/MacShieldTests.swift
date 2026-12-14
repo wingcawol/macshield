@@ -1470,4 +1470,50 @@ struct MacShieldTests {
         #expect(MalwareScannerService.isLinuxELFBinary(atPath: elfFile.path))
         #expect(!MalwareScannerService.isLinuxELFBinary(atPath: "/bin/ls"))
     }
+
+    @Test("v1.6.5 mise 심볼릭 링크 루프, HTML 문서 xmrig 오탐, venv dylib·Docker tar 보호 및 자동 해소 검증")
+    func testSymlinkLoopHtmlAndVenvExclusionV165() throws {
+        // 1. mise/trusted-configs symlink loop & Python venv dylib & Docker .tar -> protected!
+        let loopPath = "/Users/mpse/.local/state/mise/trusted-configs/Users-mpse-f39d0c16bf5b2469/.local/state/mise/trusted-configs/Users-mpse-f39d0c16bf5b2469/.local/bin/agy"
+        #expect(MalwareScannerService.hasRepeatedSymlinkLoop(loopPath))
+        #expect(MalwareScannerService.isProtectedRuntimeOrIDEPath(loopPath))
+        #expect(MalwareScannerService.isProtectedRuntimeOrIDEPath("/Users/mpse/CreativeAI/venvs/trellis-mac/lib/python3.11/site-packages/cv2/.dylibs/libarchive.13.dylib"))
+        #expect(MalwareScannerService.isProtectedRuntimeOrIDEPath("/Users/mpse/docker-image-backup/unnamed.tar"))
+
+        // 2. Historical symlink-loop alert auto-clears in reconcileUnresolvedAlerts even when file doesn't exist
+        let loopAlert = SecurityAlert(
+            category: .malware,
+            severity: .critical,
+            title: "악성 파일 탐지: YARA.MacOS_ReverseShell_Payload",
+            details: "\(loopPath) — YARA 룰(MacOS_ReverseShell_Payload)에 일치하는 악성 패턴이 탐지되었습니다.",
+            pendingAction: .quarantineFile(loopPath, "YARA.MacOS_ReverseShell_Payload")
+        )
+        #expect(SecurityCoordinator.evaluateHistoricalAlertClearance(
+            alert: loopAlert,
+            appVersion: "1.6.5",
+            connections: [],
+            persistenceItems: [],
+            quarantineEntries: [],
+            trustedProcesses: [],
+            trustedIPs: [],
+            trustedPersistenceLabels: [],
+            excludedScanPaths: [],
+            remoteRules: nil
+        ) != nil)
+
+        // 3. HTML review document mentioning "xmrig" -> nil (NO false positive!)
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("macshield-v165-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let scanner = MalwareScannerService(storageDirectory: tmpDir.appendingPathComponent("vault"))
+        let htmlReview = tmpDir.appendingPathComponent("hx-review-v2.html")
+        try "<html><body><p>Checked for xmrig indicators and found none.</p></body></html>".write(to: htmlReview, atomically: true, encoding: .utf8)
+        #expect(scanner.scanSingleFile(at: htmlReview) == nil)
+
+        // 4. Real cryptominer script invoking xmrig with pool/flags -> STILL caught!
+        let realMiner = tmpDir.appendingPathComponent("mine.sh")
+        try "#!/bin/sh\n./xmrig -o pool.minexmr.com:4444 --donate-level 1\n".write(to: realMiner, atomically: true, encoding: .utf8)
+        #expect(scanner.scanSingleFile(at: realMiner)?.threatName == "CoinMiner.MacOS.Cryptominer")
+    }
 }

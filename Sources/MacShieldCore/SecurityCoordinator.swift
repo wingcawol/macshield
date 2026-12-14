@@ -911,12 +911,25 @@ public final class SecurityCoordinator: ObservableObject {
             }
             return nil
 
-        case .quarantineFile(let path, _):
+        case .quarantineFile(let path, let threatName):
             if MalwareScannerService.isPathExcluded(path, excludedPaths: excludedScanPaths) {
                 return "스캔 제외 폴더에 포함되어 자동 해소됨"
             }
             if quarantineEntries.contains(where: { $0.originalPath == path }) {
                 return "격리함 이동이 이미 완료되어 자동 해소됨"
+            }
+            let lowerThreat = threatName.lowercased()
+            let isExactSignatureHit = lowerThreat.contains("eicar") ||
+                lowerThreat.contains("disguisedmacho") ||
+                lowerThreat.contains("malwarebazaar") ||
+                alert.details.contains("SHA-256")
+            if !isExactSignatureHit && (
+                MalwareScannerService.isOwnMacShieldBinary(path) ||
+                MalwareScannerService.hasSkippedDirectoryComponent(path) ||
+                MalwareScannerService.isProtectedRuntimeOrIDEPath(path) ||
+                MalwareScannerService.isUnitTestSourceFile(path)
+            ) {
+                return "최신 보안 규칙(v\(appVersion)) 재검사 결과 제외 경로·런타임/심볼릭 링크 오탐으로 확인되어 자동 해소됨"
             }
             if FileManager.default.fileExists(atPath: path), let rescan = malwareFileRescan {
                 if rescan(URL(fileURLWithPath: path)) == nil {
@@ -924,8 +937,8 @@ public final class SecurityCoordinator: ObservableObject {
                 }
             } else if !FileManager.default.fileExists(atPath: path) {
                 let ext = URL(fileURLWithPath: path).pathExtension.lowercased()
-                if MalwareScannerService.nonExecutableDataExtensions.contains(ext) && alert.severity < .critical {
-                    return "최신 보안 규칙(v\(appVersion)) 재검사 결과 비실행 로그/데이터 파일 오탐으로 확인되어 자동 해소됨"
+                if !isExactSignatureHit && MalwareScannerService.nonExecutableDataExtensions.contains(ext) {
+                    return "최신 보안 규칙(v\(appVersion)) 재검사 결과 비실행 문서·로그/아카이브 오탐으로 확인되어 자동 해소됨"
                 }
             }
             return nil

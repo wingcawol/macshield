@@ -211,7 +211,9 @@ public final class ExternalEnginesService: @unchecked Sendable {
 
         for ruleFile in ruleFiles {
             if Task.isCancelled { break }
-            var args = ["-r", "-s", ruleFile.path]
+            // -N (--no-follow-symlinks) prevents infinite symlink loops (e.g. mise/trusted-configs -> $HOME)
+            // -z 52428800 (--skip-larger=50MB) prevents scanning multi-GB VM disks and Docker .tar archives
+            var args = ["-r", "-N", "-z", "52428800", "-s", ruleFile.path]
             args.append(contentsOf: paths.map(\.path))
             let res = await CommandRunner.run(yaraPath, arguments: args, timeout: 120.0)
             let parsed = Self.parseYaraOutput(res.stdout)
