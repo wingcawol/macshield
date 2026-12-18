@@ -1456,9 +1456,9 @@ struct MacShieldTests {
         #expect(MalwareScannerService.isProtectedRuntimeOrIDEPath("/Users/minsu/.codex/thread_history_1.sqlite"))
         #expect(MalwareScannerService.nonExecutableDataExtensions.contains("db"))
         #expect(MalwareScannerService.nonExecutableDataExtensions.contains("sqlite"))
-        #expect(MalwareScannerService.nonExecutableDataExtensions.contains("o"))
-        #expect(MalwareScannerService.nonExecutableDataExtensions.contains("pyc"))
-        #expect(MalwareScannerService.nonExecutableDataExtensions.contains("swiftdoc"))
+        #expect(MalwareScannerService.compilerArtifactExtensions.contains("o"))
+        #expect(MalwareScannerService.compilerArtifactExtensions.contains("pyc"))
+        #expect(MalwareScannerService.compilerArtifactExtensions.contains("swiftdoc"))
 
         // 3. Linux ELF binary detection vs Mach-O
         let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("macshield-v164-\(UUID().uuidString)")
@@ -1547,5 +1547,28 @@ struct MacShieldTests {
             cpuPercent: 5.0
         )
         #expect(evilRisk == .critical)
+    }
+
+    @Test("v1.6.7 컴파일러 오브젝트(.o) Mach-O 위장 오탐 수정 및 문서 위장 Mach-O 탐지 유지")
+    func testMachOObjectFileNotFlaggedAsDisguisedV167() throws {
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("macshield-v167-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let scanner = MalwareScannerService(storageDirectory: tmpDir.appendingPathComponent("vault"))
+        let machOHeader = Data([0xCF, 0xFA, 0xED, 0xFE, 0x0C, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00])
+
+        // 1. Legitimate Mach-O relocatable object file (.o) -> nil (NOT DisguisedMachO!)
+        let objFile = tmpDir.appendingPathComponent("json_reader.cpp.o")
+        try machOHeader.write(to: objFile)
+        #expect(scanner.scanSingleFile(at: objFile) == nil)
+        #expect(MalwareScannerService.isBenignNonExecutableDataFile(atPath: objFile.path))
+
+        // 2. Disguised Mach-O pretending to be a .pdf -> STILL caught as .critical DisguisedMachO!
+        let fakePDF = tmpDir.appendingPathComponent("invoice.pdf")
+        try machOHeader.write(to: fakePDF)
+        let pdfHit = scanner.scanSingleFile(at: fakePDF)
+        #expect(pdfHit?.threatName == "Trojan.MacOS.DisguisedMachO")
+        #expect(pdfHit?.severity == .critical)
     }
 }
