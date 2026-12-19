@@ -17,8 +17,10 @@ public final class IntrusionAuditService: Sendable {
         async let hosts = checkHostsFile()
         async let sshKeys = checkSSHAuthorizedKeys()
         async let proxy = checkSystemProxy()
+        async let tccPrivacy = checkTCCPrivacyPermissions()
+        async let dyldEnv = checkLaunchdGlobalDYLD()
 
-        return await [sip, fileVault, gatekeeper, firewall, stealth, ssh, screenSharing, xprotect, hosts, sshKeys, proxy]
+        return await [sip, fileVault, gatekeeper, firewall, stealth, ssh, screenSharing, xprotect, hosts, sshKeys, proxy, tccPrivacy, dyldEnv]
     }
 
     private func checkSIP() async -> SecurityAuditItem {
@@ -303,6 +305,158 @@ public final class IntrusionAuditService: Sendable {
         )
     }
 
+    private func checkTCCPrivacyPermissions() async -> SecurityAuditItem {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let dbPaths = [
+            "\(home)/Library/Application Support/com.apple.TCC/TCC.db",
+            "/Library/Application Support/com.apple.TCC/TCC.db"
+        ]
+        let query = """
+        SELECT service, client FROM access
+        WHERE auth_value = 2
+          AND service IN (
+            'kTCCServiceSystemPolicyAllFiles',
+            'kTCCServiceAccessibility',
+            'kTCCServiceListenEvent',
+            'kTCCServiceScreenCapture'
+          );
+        """
+
+        var readableAny = false
+        var entries: [(service: String, client: String)] = []
+
+        for dbPath in dbPaths where FileManager.default.fileExists(atPath: dbPath) {
+            let res = await CommandRunner.run("/usr/bin/sqlite3", arguments: ["-readonly", dbPath, query], timeout: 3.0)
+            if res.succeeded {
+                readableAny = true
+                for rawLine in res.stdout.split(separator: "\n", omittingEmptySubsequences: true) {
+                    let parts = rawLine.split(separator: "|", maxSplits: 1).map(String.init)
+                    if parts.count == 2 {
+                        entries.append((service: parts[0], client: parts[1]))
+                    }
+                }
+            }
+        }
+
+        if !readableAny {
+            return SecurityAuditItem(
+                id: "tcc_privacy",
+                category: "개인정보 권한(TCC)",
+                title: "민감 권한 앱 점검 (전체 디스크·손쉬운 사용·화면 녹화)",
+                status: .pass,
+                currentValue: "macOS TCC 보호 활성 (설정에서 직접 확인)",
+                recommendation: "macOS가 TCC 데이터베이스 직접 접근을 보호하고 있습니다. 개인정보 설정에서 알 수 없는 앱의 권한을 주기적으로 확인하세요.",
+                weight: 5,
+                fixAction: .openPrivacySettings
+            )
+        }
+
+        let suspicious = Self.evaluateTCCEntries(entries)
+        if suspicious.isEmpty {
+            return SecurityAuditItem(
+                id: "tcc_privacy",
+                category: "개인정보 권한(TCC)",
+                title: "민감 권한 앱 점검 (전체 디스크·손쉬운 사용·화면 녹화)",
+                status: .pass,
+                currentValue: "정상 (허용 항목 \(entries.count)건 · 의심 앱 없음)",
+                recommendation: "임시 경로·스크립트 인터프리터 등 비정상 대상에 민감 TCC 권한이 부여되지 않았습니다.",
+                weight: 5,
+                fixAction: nil
+            )
+        }
+
+        return SecurityAuditItem(
+            id: "tcc_privacy",
+            category: "개인정보 권한(TCC)",
+            title: "민감 권한 앱 점검 (전체 디스크·손쉬운 사용·화면 녹화)",
+            status: .warning,
+            currentValue: "의심 권한 \(suspicious.count)건 (\(suspicious.prefix(2).joined(separator: ", ")))",
+            recommendation: "임시 경로 바이너리 또는 원시 셸/스크립트 인터프리터에 민감 권한이 부여되어 있습니다. 개인정보 설정에서 즉시 회수하세요.",
+            weight: 10,
+            fixAction: .openPrivacySettings
+        )
+    }
+
+    public static func evaluateTCCEntries(_ entries: [(service: String, client: String)]) -> [String] {
+        let serviceLabels: [String: String] = [
+            "kTCCServiceSystemPolicyAllFiles": "전체 디스크 접근",
+            "kTCCServiceAccessibility": "손쉬운 사용",
+            "kTCCServiceListenEvent": "입력 모니터링",
+            "kTCCServiceScreenCapture": "화면 녹화"
+        ]
+        let rawInterpreters: Set<String> = [
+            "sh", "bash", "zsh", "dash", "osascript", "python", "python3", "perl", "ruby", "php", "node", "curl", "nc", "ncat"
+        ]
+        let trustedBundlePrefixes = [
+            "com.apple.", "com.google.", "com.microsoft.", "com.adobe.", "com.anthropic.",
+            "com.openai.", "com.jetbrains.", "com.docker.", "com.raycast.", "com.1password.",
+            "com.agilebits.", "com.bitwarden.", "com.slack.", "com.tinyspeck.", "com.discord.",
+            "com.googlecode.iterm2", "dev.warp.", "com.mitchellh.ghostty", "net.kovidgoyal.kitty",
+            "com.github.", "com.cursor.", "com.todesktop.", "com.brave.", "org.mozilla.",
+            "company.thebrowser.", "com.vivaldi.", "us.zoom.", "com.kakao.", "com.macshield.",
+            "com.objective-see.", "at.obdev.", "com.littlesnitch.", "com.logi.", "com.logitech.",
+            "org.pqrs.", "com.knollsoft.", "com.hegenberg.", "com.lwouis.", "com.obsproject."
+        ]
+
+        var hits: [String] = []
+        var seen: Set<String> = []
+
+        for entry in entries {
+            let client = entry.client.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !client.isEmpty else { continue }
+            let lower = client.lowercased()
+            let label = serviceLabels[entry.service] ?? entry.service
+
+            if trustedBundlePrefixes.contains(where: { lower.hasPrefix($0) }) {
+                continue
+            }
+
+            let isRiskyPath = lower.hasPrefix("/tmp/") || lower.hasPrefix("/private/tmp/") ||
+                lower.hasPrefix("/var/tmp/") || lower.hasPrefix("/users/shared/") ||
+                lower.contains("/downloads/") ||
+                (lower.hasPrefix("/") && lower.contains("/.") && !lower.contains("/.local/") && !lower.contains("/.cargo/"))
+
+            let baseName = URL(fileURLWithPath: lower).lastPathComponent
+            let isRawInterpreter = rawInterpreters.contains(baseName) &&
+                (lower.hasPrefix("/bin/") || lower.hasPrefix("/usr/bin/") || lower.hasPrefix("/opt/homebrew/") || lower.hasPrefix("/usr/local/") || isRiskyPath)
+
+            if isRiskyPath || isRawInterpreter {
+                let display = "\(label): \(client)"
+                if seen.insert(display).inserted {
+                    hits.append(display)
+                }
+            }
+        }
+        return hits
+    }
+
+    private func checkLaunchdGlobalDYLD() async -> SecurityAuditItem {
+        let res = await CommandRunner.run("/bin/launchctl", arguments: ["getenv", "DYLD_INSERT_LIBRARIES"], timeout: 3.0)
+        let val = res.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !val.isEmpty {
+            return SecurityAuditItem(
+                id: "dyld_env",
+                category: "라이브러리 주입",
+                title: "전역 DYLD_INSERT_LIBRARIES 환경 변수 점검",
+                status: .fail,
+                currentValue: "주입 변수 감지: \(val)",
+                recommendation: "launchd 전역 DYLD_INSERT_LIBRARIES가 설정되어 있습니다. 모든 앱에 악성 동적 라이브러리가 주입될 수 있으니 즉시 점검하세요.",
+                weight: 10,
+                fixAction: nil
+            )
+        }
+        return SecurityAuditItem(
+            id: "dyld_env",
+            category: "라이브러리 주입",
+            title: "전역 DYLD_INSERT_LIBRARIES 환경 변수 점검",
+            status: .pass,
+            currentValue: "비활성 (정상)",
+            recommendation: "launchd 전역 동적 라이브러리 강제 주입 환경 변수가 설정되어 있지 않습니다.",
+            weight: 5,
+            fixAction: nil
+        )
+    }
+
     public func applyHardening(_ action: HardeningAction) async -> (Bool, String) {
         switch action {
         case .enableFirewall:
@@ -323,6 +477,9 @@ public final class IntrusionAuditService: Sendable {
         case .openSharingSettings:
             _ = await CommandRunner.run("/usr/bin/open", arguments: ["x-apple.systempreferences:com.apple.Sharing-Settings.extension"])
             return (true, "시스템 설정의 공유 화면을 열었습니다.")
+        case .openPrivacySettings:
+            _ = await CommandRunner.run("/usr/bin/open", arguments: ["x-apple.systempreferences:com.apple.preference.security?Privacy"])
+            return (true, "시스템 설정의 개인정보 보호 및 보안 화면을 열었습니다.")
         }
     }
 
@@ -409,6 +566,13 @@ public final class IntrusionAuditService: Sendable {
         // Inspect high-risk Chromium browser extensions (Chrome, Brave, Arc, Edge, Vivaldi)
         let extItems = inspectBrowserExtensions(home: home)
         items.append(contentsOf: extItems)
+
+        // Inspect Safari & Firefox extensions
+        items.append(contentsOf: inspectSafariExtensions(home: home))
+        items.append(contentsOf: inspectFirefoxExtensions(home: home))
+
+        // Inspect global Git hooksPath (~/.gitconfig) for hidden supply-chain / persistence hooks
+        items.append(contentsOf: inspectGlobalGitHooks(home: home))
 
         return items.sorted { lhs, rhs in
             if lhs.riskLevel != rhs.riskLevel {
@@ -837,6 +1001,271 @@ public final class IntrusionAuditService: Sendable {
         )
     }
 
+    private func inspectSafariExtensions(home: String) -> [PersistenceItem] {
+        var findings: [PersistenceItem] = []
+        let fm = FileManager.default
+
+        let plistCandidates = [
+            "\(home)/Library/Containers/com.apple.Safari/Data/Library/Safari/AppExtensions/Extensions.plist",
+            "\(home)/Library/Safari/Extensions/Extensions.plist"
+        ]
+        for plistPath in plistCandidates {
+            if let data = try? Data(contentsOf: URL(fileURLWithPath: plistPath)) {
+                findings.append(contentsOf: Self.evaluateSafariExtensionsPlist(data: data, plistPath: plistPath))
+            }
+        }
+
+        // Deprecated legacy .safariextz bundles are frequently abused by macOS adware/hijackers
+        let legacyDir = "\(home)/Library/Safari/Extensions"
+        if let entries = try? fm.contentsOfDirectory(atPath: legacyDir) {
+            for file in entries where file.lowercased().hasSuffix(".safariextz") {
+                let fullPath = "\(legacyDir)/\(file)"
+                findings.append(PersistenceItem(
+                    id: fullPath,
+                    label: "Safari 레거시 확장: \(file)",
+                    path: fullPath,
+                    domain: .browserExtension,
+                    program: fullPath,
+                    runAtLoad: true,
+                    keepAlive: true,
+                    codeSignStatus: .unknown,
+                    riskLevel: .medium,
+                    riskReasons: ["지원 종료된 구형 Safari 확장(.safariextz) — 애드웨어·브라우저 하이재킹 악용 위험"]
+                ))
+            }
+        }
+        return findings
+    }
+
+    public static func evaluateSafariExtensionsPlist(data: Data, plistPath: String) -> [PersistenceItem] {
+        guard let raw = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil),
+              let dict = raw as? [String: Any] else {
+            return []
+        }
+
+        var findings: [PersistenceItem] = []
+        for (extKey, value) in dict {
+            guard let info = value as? [String: Any] else { continue }
+            let enabled = (info["Enabled"] as? Bool) ?? false
+            guard enabled else { continue }
+
+            let lowerKey = extKey.lowercased()
+            if lowerKey.hasPrefix("com.apple.") { continue }
+
+            let bundleName = (info["Bundle Directory Name"] as? String) ?? extKey
+            let lowerBundle = bundleName.lowercased()
+            let hasTeamID = extKey.range(of: #"\([A-Z0-9]{10}\)$"#, options: .regularExpression) != nil
+            let isRiskyPath = lowerBundle.contains("/tmp/") || lowerBundle.contains("/users/shared/") || lowerBundle.contains("/downloads/")
+
+            if isRiskyPath {
+                findings.append(PersistenceItem(
+                    id: "\(plistPath)#\(extKey)",
+                    label: "Safari: \(bundleName)",
+                    path: plistPath,
+                    domain: .browserExtension,
+                    program: "Extension: \(extKey)",
+                    runAtLoad: true,
+                    keepAlive: true,
+                    codeSignStatus: .unknown,
+                    riskLevel: .high,
+                    riskReasons: ["임시/공용/다운로드 경로의 Safari 확장이 활성화됨"]
+                ))
+            } else if !hasTeamID {
+                findings.append(PersistenceItem(
+                    id: "\(plistPath)#\(extKey)",
+                    label: "Safari: \(bundleName)",
+                    path: plistPath,
+                    domain: .browserExtension,
+                    program: "Extension: \(extKey)",
+                    runAtLoad: true,
+                    keepAlive: true,
+                    codeSignStatus: .unknown,
+                    riskLevel: .medium,
+                    riskReasons: ["Apple 개발자 Team ID가 없는 비표준 Safari 확장이 활성화됨"]
+                ))
+            }
+        }
+        return findings
+    }
+
+    private func inspectFirefoxExtensions(home: String) -> [PersistenceItem] {
+        let profilesDir = "\(home)/Library/Application Support/Firefox/Profiles"
+        let fm = FileManager.default
+        guard let profiles = try? fm.contentsOfDirectory(atPath: profilesDir) else { return [] }
+
+        var findings: [PersistenceItem] = []
+        for profile in profiles where !profile.hasPrefix(".") {
+            let extJSON = "\(profilesDir)/\(profile)/extensions.json"
+            guard let data = try? Data(contentsOf: URL(fileURLWithPath: extJSON)) else { continue }
+            findings.append(contentsOf: Self.evaluateFirefoxExtensionsJSON(data: data, profilePath: extJSON))
+        }
+        return findings
+    }
+
+    public static func evaluateFirefoxExtensionsJSON(data: Data, profilePath: String) -> [PersistenceItem] {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let addons = root["addons"] as? [[String: Any]] else {
+            return []
+        }
+
+        var findings: [PersistenceItem] = []
+        for addon in addons {
+            let active = (addon["active"] as? Bool) ?? false
+            guard active else { continue }
+
+            let location = (addon["location"] as? String) ?? ""
+            if location.hasPrefix("app-builtin") || location == "app-system-defaults" { continue }
+
+            let extID = (addon["id"] as? String) ?? "unknown"
+            if extID.hasSuffix("@mozilla.org") || extID.hasSuffix("@search.mozilla.org") { continue }
+
+            let defaultLocale = addon["defaultLocale"] as? [String: Any]
+            let rawName = (defaultLocale?["name"] as? String) ?? extID
+            let displayName = "Firefox: \(rawName)"
+
+            let userPerms = addon["userPermissions"] as? [String: Any]
+            var perms = Set((userPerms?["permissions"] as? [String]) ?? [])
+            perms.formUnion(Set((userPerms?["origins"] as? [String]) ?? []))
+
+            let hasAllURLs = perms.contains("<all_urls>") || perms.contains("http://*/*") || perms.contains("https://*/*") || perms.contains("*://*/*")
+            let hasCookies = perms.contains("cookies")
+            let hasWebRequest = perms.contains("webRequest") || perms.contains("webRequestBlocking")
+            let hasNative = perms.contains("nativeMessaging")
+            let hasDebugger = perms.contains("debugger")
+            let hasClipboard = perms.contains("clipboardRead")
+            let signedState = addon["signedState"] as? Int
+
+            var severity: ThreatSeverity = .info
+            var reasons: [String] = []
+
+            if let signed = signedState, signed <= 0, hasAllURLs {
+                severity = .high
+                reasons.append("미서명 또는 서명 손상 Firefox 확장 + 모든 웹사이트 접근 권한(<all_urls>)")
+            } else if hasDebugger && hasAllURLs {
+                severity = .high
+                reasons.append("모든 웹사이트 접근(<all_urls>) + 브라우저 디버거 권한(세션·입력 탈취 위험)")
+            } else if hasAllURLs && hasCookies && (hasWebRequest || hasNative || hasClipboard) {
+                severity = .medium
+                var combo: [String] = ["전체 사이트(<all_urls>)", "쿠키(cookies)"]
+                if hasWebRequest { combo.append("트래픽 감청(webRequest)") }
+                if hasNative { combo.append("로컬 앱 실행(nativeMessaging)") }
+                if hasClipboard { combo.append("클립보드 읽기(clipboardRead)") }
+                reasons.append("과도한 Firefox 확장 권한 조합: \(combo.joined(separator: " + "))")
+            }
+
+            guard severity >= .medium else { continue }
+
+            findings.append(PersistenceItem(
+                id: "\(profilePath)#\(extID)",
+                label: displayName,
+                path: profilePath,
+                domain: .browserExtension,
+                program: "Extension ID: \(extID) (권한: \(perms.sorted().prefix(6).joined(separator: ", ")))",
+                runAtLoad: true,
+                keepAlive: true,
+                codeSignStatus: (signedState ?? 2) <= 0 ? .unsigned : .unknown,
+                riskLevel: severity,
+                riskReasons: reasons
+            ))
+        }
+        return findings
+    }
+
+    private func inspectGlobalGitHooks(home: String) -> [PersistenceItem] {
+        let configCandidates = [
+            "\(home)/.gitconfig",
+            "\(home)/.config/git/config"
+        ]
+        let fm = FileManager.default
+        var findings: [PersistenceItem] = []
+
+        for configPath in configCandidates {
+            guard let content = try? String(contentsOfFile: configPath, encoding: .utf8),
+                  let rawHooksPath = Self.parseGitGlobalHooksPath(from: content) else {
+                continue
+            }
+
+            let resolvedPath: String
+            if rawHooksPath.hasPrefix("~/") {
+                resolvedPath = home + String(rawHooksPath.dropFirst())
+            } else if rawHooksPath == "~" {
+                resolvedPath = home
+            } else {
+                resolvedPath = rawHooksPath
+            }
+
+            let lowerResolved = resolvedPath.lowercased()
+            let isRiskyDir = lowerResolved.hasPrefix("/tmp/") || lowerResolved.hasPrefix("/private/tmp/") ||
+                lowerResolved.hasPrefix("/var/tmp/") || lowerResolved.hasPrefix("/users/shared/") ||
+                lowerResolved.contains("/downloads/")
+
+            var scriptFindings: [String] = []
+            if let entries = try? fm.contentsOfDirectory(atPath: resolvedPath) {
+                for entry in entries.prefix(30) where !entry.hasPrefix(".") {
+                    let hookFile = "\(resolvedPath)/\(entry)"
+                    let inspection = Self.inspectScriptFile(at: hookFile)
+                    for hit in inspection.maliciousFindings {
+                        scriptFindings.append("\(entry): \(hit)")
+                    }
+                }
+            }
+
+            var severity: ThreatSeverity = .info
+            var reasons: [String] = []
+            if !scriptFindings.isEmpty {
+                severity = .critical
+                reasons.append("전역 Git 훅 스크립트 내부에서 악성 명령 패턴 감지: \(scriptFindings.prefix(3).joined(separator: ", "))")
+            } else if isRiskyDir {
+                severity = .high
+                reasons.append("전역 Git core.hooksPath가 임시/공용/다운로드 경로(\(resolvedPath))를 가리킴")
+            } else {
+                reasons.append("사용자 전역 Git core.hooksPath 설정됨 (내부 악성 명령 없음)")
+            }
+
+            findings.append(PersistenceItem(
+                id: "githook:\(configPath)",
+                label: "Git 전역 훅 (core.hooksPath)",
+                path: configPath,
+                domain: .gitHook,
+                program: "hooksPath = \(resolvedPath)",
+                runAtLoad: true,
+                keepAlive: false,
+                codeSignStatus: .unknown,
+                riskLevel: severity,
+                riskReasons: reasons
+            ))
+        }
+        return findings
+    }
+
+    public static func parseGitGlobalHooksPath(from gitConfigContent: String) -> String? {
+        var inCoreSection = false
+        for rawLine in gitConfigContent.components(separatedBy: .newlines) {
+            let line = rawLine.trimmingCharacters(in: .whitespaces)
+            if line.isEmpty || line.hasPrefix("#") || line.hasPrefix(";") { continue }
+            if line.hasPrefix("[") && line.hasSuffix("]") {
+                let section = line.dropFirst().dropLast().trimmingCharacters(in: .whitespaces).lowercased()
+                inCoreSection = (section == "core")
+                continue
+            }
+            guard inCoreSection else { continue }
+            let parts = line.split(separator: "=", maxSplits: 1)
+            guard parts.count == 2 else { continue }
+            let key = parts[0].trimmingCharacters(in: .whitespaces).lowercased()
+            if key == "hookspath" {
+                var val = parts[1].trimmingCharacters(in: .whitespaces)
+                if let commentIdx = val.firstIndex(where: { $0 == "#" || $0 == ";" }) {
+                    val = String(val[..<commentIdx]).trimmingCharacters(in: .whitespaces)
+                }
+                if (val.hasPrefix("\"") && val.hasSuffix("\"")) || (val.hasPrefix("'") && val.hasSuffix("'")) {
+                    val = String(val.dropFirst().dropLast())
+                }
+                return val.isEmpty ? nil : val
+            }
+        }
+        return nil
+    }
+
     public func disablePersistenceItem(_ item: PersistenceItem) async -> (Bool, String) {
         switch item.domain {
         case .userLaunchAgent:
@@ -858,7 +1287,7 @@ public final class IntrusionAuditService: Sendable {
             return res.succeeded
                 ? (true, "관리자 권한으로 \(item.label) 항목을 비활성화했습니다.")
                 : (false, "비활성화 실패: \(res.stderr)")
-        case .cronJob, .shellProfile, .securityPlugin, .browserExtension:
+        case .cronJob, .shellProfile, .securityPlugin, .browserExtension, .gitHook:
             return (false, "해당 항목(\(item.domain.rawValue))은 브라우저 확장 관리 또는 수동 확인 후 제거하는 것이 안전합니다 (\(item.path)).")
         }
     }
@@ -901,6 +1330,98 @@ public final class IntrusionAuditService: Sendable {
         )
     }
 
+    public static func buildParentChain(
+        for pid: Int32,
+        parentMap: [Int32: (name: String, ppid: Int32)],
+        maxDepth: Int = 4
+    ) -> [String] {
+        var chain: [String] = []
+        var visited: Set<Int32> = [pid]
+        var currentPPID = parentMap[pid]?.ppid ?? 0
+
+        for _ in 0..<maxDepth {
+            guard currentPPID > 1, !visited.contains(currentPPID), let parent = parentMap[currentPPID] else {
+                break
+            }
+            visited.insert(currentPPID)
+            chain.append(parent.name)
+            currentPPID = parent.ppid
+        }
+        return chain.reversed()
+    }
+
+    /// Detects multi-stage PPID Kill-Chain attacks where a user-content app (Browser, Office, Mail, Messenger, Preview)
+    /// spawns a shell or scripting interpreter executing credential theft, dropper, or reverse-shell commands.
+    public static func evaluateProcessLineage(
+        name: String,
+        commandLine: String,
+        parentChain: [String],
+        remoteRules: RemoteSecurityRules? = nil
+    ) -> (ThreatSeverity, String)? {
+        guard !parentChain.isEmpty else { return nil }
+
+        let lowerName = name.lowercased()
+        let effectiveNonShellCLIs = Self.builtInNonShellTextCLIs.union(
+            (remoteRules?.nonShellTextCLIs ?? []).map { $0.lowercased() }
+        )
+        if effectiveNonShellCLIs.contains(lowerName) { return nil }
+
+        let lolbinChildren: Set<String> = [
+            "sh", "bash", "zsh", "dash", "osascript", "curl", "wget",
+            "python", "python3", "perl", "ruby", "php", "security",
+            "sqlite3", "nc", "ncat", "base64", "screencapture", "xattr"
+        ]
+        guard lolbinChildren.contains(lowerName) else { return nil }
+
+        // User-content / untrusted-input origin apps that should never spawn credential-stealing or dropper shells
+        let riskyOriginTokens = [
+            "google chrome", "safari", "firefox", "brave browser", "microsoft edge",
+            "vivaldi", "opera", "microsoft word", "microsoft excel", "microsoft powerpoint",
+            "microsoft outlook", "pages", "numbers", "keynote", "preview", "mail",
+            "thunderbird", "slack", "discord", "telegram", "whatsapp", "kakaotalk", "zoom.us"
+        ]
+        // Exact matches for short names like "Arc" so we don't match "arch" or "search"
+        let exactOriginNames: Set<String> = ["arc", "mail", "preview", "pages", "numbers", "keynote"]
+
+        var matchedOrigin: String?
+        for ancestor in parentChain {
+            let lowerAnc = ancestor.lowercased()
+            if exactOriginNames.contains(lowerAnc) ||
+                riskyOriginTokens.contains(where: { lowerAnc.contains($0) && !exactOriginNames.contains($0) }) {
+                matchedOrigin = ancestor
+                break
+            }
+        }
+        guard let origin = matchedOrigin else { return nil }
+
+        let sanitized = stripTextFlagPayloads(from: commandLine.lowercased())
+
+        let isDropper = (sanitized.contains("curl ") || sanitized.contains("wget ")) &&
+            (sanitized.contains("| sh") || sanitized.contains("| bash") || sanitized.contains("| zsh") ||
+             sanitized.contains("|sh") || sanitized.contains("/tmp/") || sanitized.contains("/users/shared/") ||
+             sanitized.contains("chmod +x"))
+
+        let isCredentialTheft = sanitized.contains("find-generic-password") ||
+            sanitized.contains("dump-keychain") ||
+            sanitized.contains("chrome safe storage") ||
+            sanitized.contains("notestore.sqlite") ||
+            sanitized.contains("login data") ||
+            sanitized.contains("cookies.sqlite") ||
+            sanitized.contains("tcc.db") ||
+            (lowerName == "osascript" && (sanitized.contains("display dialog") || sanitized.contains("hidden answer") || sanitized.contains("do shell script")))
+
+        let isReverseOrEvade = sanitized.contains("/dev/tcp/") ||
+            sanitized.contains("nc -e") ||
+            sanitized.contains("ncat -e") ||
+            (sanitized.contains("base64") && (sanitized.contains("-d") || sanitized.contains("--decode"))) ||
+            (sanitized.contains("xattr") && sanitized.contains("com.apple.quarantine"))
+
+        guard isDropper || isCredentialTheft || isReverseOrEvade else { return nil }
+
+        let chainSummary = (parentChain + [name]).joined(separator: " → ")
+        return (.critical, "프로세스 계보(Kill-Chain) 공격 탐지 [\(chainSummary)] — \(origin) 하위에서 침투·탈취 명령 실행")
+    }
+
     public static func analyzeNativeProcesses(
         _ records: [NativeProcessRecord],
         trustedProcesses: Set<String> = [],
@@ -909,6 +1430,12 @@ public final class IntrusionAuditService: Sendable {
     ) -> [SuspiciousProcess] {
         var suspicious: [SuspiciousProcess] = []
         let myPID = getpid()
+
+        var parentMap: [Int32: (name: String, ppid: Int32)] = [:]
+        parentMap.reserveCapacity(records.count)
+        for rec in records {
+            parentMap[rec.pid] = (name: rec.name, ppid: rec.ppid)
+        }
 
         for rec in records where rec.pid != myPID {
             let effectivePath = rec.executablePath.isEmpty ? rec.name : rec.executablePath
@@ -919,7 +1446,7 @@ public final class IntrusionAuditService: Sendable {
                 ? CommandRunner.hasQuarantineAttribute(path: effectivePath)
                 : nil
 
-            let (risk, reasons) = evaluateProcessRisk(
+            var (risk, reasons) = evaluateProcessRisk(
                 name: rec.name,
                 execPath: rec.executablePath,
                 commandLine: rec.commandLine,
@@ -929,6 +1456,18 @@ public final class IntrusionAuditService: Sendable {
                 trustedProcesses: trustedProcesses,
                 remoteRules: remoteRules
             )
+
+            let chain = buildParentChain(for: rec.pid, parentMap: parentMap)
+            if let (lineageSeverity, lineageReason) = evaluateProcessLineage(
+                name: rec.name,
+                commandLine: rec.commandLine,
+                parentChain: chain,
+                remoteRules: remoteRules
+            ) {
+                if lineageSeverity > risk { risk = lineageSeverity }
+                reasons.insert(lineageReason, at: 0)
+            }
+
             if risk >= .medium {
                 suspicious.append(SuspiciousProcess(
                     pid: rec.pid,
@@ -957,22 +1496,41 @@ public final class IntrusionAuditService: Sendable {
         var suspicious: [SuspiciousProcess] = []
         let myPID = getpid()
 
+        struct ParsedPSRow {
+            let pid: Int32
+            let ppid: Int32
+            let user: String
+            let cpu: Double
+            let comm: String
+            let args: String
+            let name: String
+        }
+
+        var rows: [ParsedPSRow] = []
+        var parentMap: [Int32: (name: String, ppid: Int32)] = [:]
+
         for rawLine in psOutput.split(separator: "\n", omittingEmptySubsequences: true) {
             let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
             let parts = trimmed.split(maxSplits: 5, omittingEmptySubsequences: true, whereSeparator: { $0 == " " || $0 == "\t" })
             guard parts.count >= 6,
                   let pid = Int32(parts[0]),
-                  let ppid = Int32(parts[1]),
-                  pid != myPID else { continue }
+                  let ppid = Int32(parts[1]) else { continue }
 
             let user = String(parts[2])
             let cpu = Double(parts[3]) ?? 0.0
             let comm = String(parts[4])
             let args = String(parts[5]).trimmingCharacters(in: .whitespaces)
-            let execPath = CommandRunner.processPath(for: pid)
             let name = URL(fileURLWithPath: comm).lastPathComponent
 
-            let effectivePath = execPath.isEmpty ? comm : execPath
+            parentMap[pid] = (name: name, ppid: ppid)
+            if pid != myPID {
+                rows.append(ParsedPSRow(pid: pid, ppid: ppid, user: user, cpu: cpu, comm: comm, args: args, name: name))
+            }
+        }
+
+        for row in rows {
+            let execPath = CommandRunner.processPath(for: row.pid)
+            let effectivePath = execPath.isEmpty ? row.comm : execPath
             let lowerEff = effectivePath.lowercased()
             let isTempPath = lowerEff.hasPrefix("/tmp/") || lowerEff.hasPrefix("/private/tmp/") ||
                 lowerEff.hasPrefix("/var/tmp/") || lowerEff.hasPrefix("/users/shared/")
@@ -980,25 +1538,37 @@ public final class IntrusionAuditService: Sendable {
                 ? CommandRunner.hasQuarantineAttribute(path: effectivePath)
                 : nil
 
-            let (risk, reasons) = evaluateProcessRisk(
-                name: name,
+            var (risk, reasons) = evaluateProcessRisk(
+                name: row.name,
                 execPath: execPath,
-                commandLine: args,
-                cpuPercent: cpu,
+                commandLine: row.args,
+                cpuPercent: row.cpu,
                 hasQuarantine: quarantineFlag,
-                hasExternalNetwork: externalActivePIDs.contains(pid),
+                hasExternalNetwork: externalActivePIDs.contains(row.pid),
                 trustedProcesses: trustedProcesses,
                 remoteRules: remoteRules
             )
+
+            let chain = buildParentChain(for: row.pid, parentMap: parentMap)
+            if let (lineageSeverity, lineageReason) = evaluateProcessLineage(
+                name: row.name,
+                commandLine: row.args,
+                parentChain: chain,
+                remoteRules: remoteRules
+            ) {
+                if lineageSeverity > risk { risk = lineageSeverity }
+                reasons.insert(lineageReason, at: 0)
+            }
+
             if risk >= .medium {
                 suspicious.append(SuspiciousProcess(
-                    pid: pid,
-                    ppid: ppid,
-                    user: user,
-                    cpuPercent: cpu,
-                    name: name,
+                    pid: row.pid,
+                    ppid: row.ppid,
+                    user: row.user,
+                    cpuPercent: row.cpu,
+                    name: row.name,
                     executablePath: effectivePath,
-                    commandLine: args,
+                    commandLine: row.args,
                     riskLevel: risk,
                     riskReasons: reasons
                 ))

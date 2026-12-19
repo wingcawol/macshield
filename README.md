@@ -11,17 +11,17 @@
 ## 주요 기능
 
 ### 1. 외부접속 감시 & 방화벽 차단 (`외부접속 & 방화벽`)
-- **네이티브 Darwin `libproc` 커널 소켓 스캐너**(`proc_listallpids` + `PROC_PIDFDSOCKETINFO`)로 외부 `lsof` 실행 없이 5~10ms 초고속 TCP/UDP 감시 (CPU 약 80% 절감)
+- **네이티브 Darwin `libproc` 커널 소켓 스캐너**(`proc_listallpids` + `PROC_PIDFDSOCKETINFO`)로 외부 `lsof` 실행 없이 5~10ms 초고속 TCP/UDP 감시 (CPU 약 80% 절감) + **비동기 캐시 역방향 DNS(PTR)** 호스트명 표시 및 검색
 - **Apple `Security.framework` 네이티브 코드 서명 검증**(`SecStaticCodeCheckValidity`)으로 외부 프로세스 실행 없이 0.5ms 내 서명 무결성·개발자 발급자 검증
 - **macOS 커널 방화벽(PF)** 전용 앵커(`/etc/pf.anchors/com.macshield`)를 통한 원클릭 IP 양방향 차단 및 해제
 - macOS 응용 프로그램 방화벽(`socketfilterfw`) 및 스텔스 모드 원클릭 제어
 - 의심 프로세스 즉시 종료 및 신뢰 화이트리스트 관리
 
 ### 2. 해킹·침투 탐지 & 시스템 보안 강화 (`해킹·침투 진단`)
-- **시스템 보안 posture & 하이재킹 감사**: SIP, FileVault, Gatekeeper, macOS 방화벽, 스텔스 모드, 원격 로그인(SSH), 화면 공유(VNC), Apple XProtect, **`/etc/hosts` DNS 하이재킹**, **`~/.ssh/authorized_keys` 무단 키**, **시스템 프록시(`scutil --proxy`) 감청** 점검
+- **시스템 보안 posture & 하이재킹 감사**: SIP, FileVault, Gatekeeper, macOS 방화벽, 스텔스 모드, 원격 로그인(SSH), 화면 공유(VNC), Apple XProtect, **`/etc/hosts` DNS 하이재킹**, **`~/.ssh/authorized_keys` 무단 키**, **시스템 프록시(`scutil --proxy`) 감청**, **TCC 민감 권한(전체 디스크·손쉬운 사용·입력 모니터링·화면 녹화)**, **전역 `DYLD_INSERT_LIBRARIES` 주입** 점검
 - **ClickFix 클립보드 가드**: 웹사이트에서 악성 셸 명령(`base64 -d | sh`, `curl | bash`, `xattr -cr`, 가짜 비밀번호 AppleScript 등)이 클립보드에 복사되는 즉시 탐지·경고 및 자동/원클릭 비우기
-- **백도어·지속성 & 브라우저 확장 감사**: `LaunchAgents`/`LaunchDaemons`, `SecurityAgentPlugins`, `crontab`, 셸 프로필(`.zshrc`), **Chrome·Arc·Brave·Edge·Vivaldi 과도한 권한 확장프로그램** 점검
-- **의심 프로세스 감시**: 리버스 셸, 원격 파이프 실행, 암호화폐 채굴기, **AMOS v2·Banshee·Odyssey류**(`Chrome Safe Storage`, `NoteStore.sqlite`, `tccutil`, `DYLD_INSERT_LIBRARIES`) 탐지
+- **백도어·지속성 & 브라우저 확장 감사**: `LaunchAgents`/`LaunchDaemons`, `SecurityAgentPlugins`, `crontab`, 셸 프로필(`.zshrc`), **Git 전역 훅(`~/.gitconfig` `core.hooksPath`)**, **Chrome·Safari·Firefox·Arc·Brave·Edge·Vivaldi 과도한 권한 확장프로그램** 점검
+- **의심 프로세스 & PPID 계보(Kill-Chain) 감시**: 브라우저·오피스·메신저 하위에서 실행되는 셸·탈취·드로퍼 공격 체인, 리버스 셸, 원격 파이프 실행, 암호화폐 채굴기, **AMOS v2·Banshee·Odyssey류**(`Chrome Safe Storage`, `NoteStore.sqlite`, `tccutil`, `DYLD_INSERT_LIBRARIES`) 탐지
 
 ### 3. 바이러스·악성코드 검사 & 격리함 (`바이러스 & 격리함`)
 - **멀티코어 병렬 스캔 + 파일 변경 캐시(`mtime + size`)**: Apple Silicon 멀티코어 병렬 `TaskGroup`과 변경 없는 정상 파일 캐시 스킵으로 재검사 속도 5~10배 향상
@@ -43,6 +43,7 @@
 - **실시간 원격 보안 규칙 자동 동기화 (`rules/security_rules.json`)**:
   - PR이 머지되면 앱을 재빌드·재설치하지 않아도 모든 Mac의 MacShield가 **6시간마다(또는 즉시 동기화 버튼으로)** 최신 신뢰 벤더·개발 경로·악성 해시 규칙을 자동 수신해 반영합니다.
 - **안전한 격리함 (`~/.macshield/quarantine/`)**: 악성 파일을 이동하고 권한을 `000`으로 잠금. 원본 복원 및 영구 삭제 지원
+- **자동 예약 빠른 검사 & 7일 보안 점수 추이 (`개요` · `설정`)**: 매일/매주 지정 시각에 자동 빠른 악성코드 검사를 실행하고 최근 7일간의 보안 점수 변화를 대시보드 차트로 추적
 - **EICAR 탐지 자가 테스트**: 버튼 하나로 무해한 표준 EICAR 테스트 파일을 생성·탐지·격리하여 정상 작동 검증 가능
 
 ### 4. 실시간 자동 감시 & 3가지 위협 대응 모드

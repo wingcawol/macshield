@@ -13,17 +13,17 @@
 ## Key Features
 
 ### 1. External Connection Monitoring & Kernel Firewall (`Network & Firewall`)
-- **Native Darwin `libproc` Socket Scanner** (`proc_listallpids` + `PROC_PIDFDSOCKETINFO`): enumerates live TCP/UDP sockets in ~5–10ms with zero `lsof` process spawns (~80% lower CPU).
+- **Native Darwin `libproc` Socket Scanner** (`proc_listallpids` + `PROC_PIDFDSOCKETINFO`): enumerates live TCP/UDP sockets in ~5–10ms with zero `lsof` process spawns (~80% lower CPU), paired with **async cached Reverse DNS (PTR)** hostname display & search.
 - **Native Apple `Security.framework` Code-Signature Verification** (`SecStaticCodeCheckValidity`): verifies signature integrity and Developer ID authorities in <0.5ms without spawning `/usr/bin/codesign`.
 - **macOS Kernel Packet Filter (PF) IP Blocking**: one-click bidirectional IP drop rules via a dedicated PF anchor (`/etc/pf.anchors/com.macshield`).
 - **Threat Intelligence Feed Sync**: automatically syncs live public feeds (**Feodo Tracker Botnet C2**, **Spamhaus DROP CIDR**, **Emerging Threats Compromised IPs**, **IPsum Level 3**, and **Malicious SHA-256 Blocklist**), cross-checking every external connection and scanned file in real time — with one-click bulk PF kernel blocking.
 - One-click control for the **macOS Application Firewall (`socketfilterfw`)** and **Stealth Mode**, plus process termination and trusted process/IP allowlists.
 
 ### 2. Intrusion Detection & System Hardening (`Intrusion & Audit`)
-- **System Security Posture & Hijack Audit**: inspects **SIP**, **FileVault**, **Gatekeeper**, **Application Firewall**, **Stealth Mode**, **Remote Login (SSH)**, **Screen Sharing (VNC)**, **Apple XProtect**, **`/etc/hosts` DNS hijacking**, **`~/.ssh/authorized_keys`**, and **system proxy interception (`scutil --proxy`)**.
+- **System Security Posture & Hijack Audit**: inspects **SIP**, **FileVault**, **Gatekeeper**, **Application Firewall**, **Stealth Mode**, **Remote Login (SSH)**, **Screen Sharing (VNC)**, **Apple XProtect**, **`/etc/hosts` DNS hijacking**, **`~/.ssh/authorized_keys`**, **system proxy interception (`scutil --proxy`)**, **TCC sensitive privacy permissions**, and **global `DYLD_INSERT_LIBRARIES` injection**.
 - **ClickFix Clipboard Guard**: watches `NSPasteboard.changeCount` with near-zero CPU to catch malicious copy-paste terminal droppers (`base64 -d | sh`, `curl | bash`, `xattr -cr`, reverse shells, fake password AppleScripts) and clear the clipboard automatically/on click before execution.
-- **Persistence, Security Plugins & Browser Extension Audit**: inspects `LaunchAgents`/`LaunchDaemons`, `/Library/Security/SecurityAgentPlugins`, `crontab`, shell startup profiles, and over-privileged **Chrome / Arc / Brave / Edge / Vivaldi** extensions.
-- **Suspicious Process Monitor**: detects active reverse shells, cryptominers, `DYLD_INSERT_LIBRARIES` hijacking, and **AMOS v2 / Banshee / Odyssey** stealer behaviors (`Chrome Safe Storage`, `NoteStore.sqlite`, `tccutil`).
+- **Persistence, Security Plugins & Browser Extension Audit**: inspects `LaunchAgents`/`LaunchDaemons`, `/Library/Security/SecurityAgentPlugins`, `crontab`, shell startup profiles, **global Git hooks (`~/.gitconfig` `core.hooksPath`)**, and over-privileged **Chrome / Safari / Firefox / Arc / Brave / Edge / Vivaldi** extensions.
+- **Suspicious Process & PPID Kill-Chain Monitor**: builds an in-memory parent-child process tree to catch Browser/Office/Messenger → shell/stealer/dropper kill chains alongside active reverse shells, cryptominers, `DYLD_INSERT_LIBRARIES` hijacking, and **AMOS v2 / Banshee / Odyssey** stealer behaviors (`Chrome Safe Storage`, `NoteStore.sqlite`, `tccutil`).
 
 ### 3. Malware Scanner & Quarantine Vault (`Malware & Quarantine`)
 - **Multi-Core Parallel Scanner + Incremental `(mtime + size)` Cache**: scans concurrently across Apple Silicon cores and caches unchanged clean files for 5–10× faster repeat sweeps.
@@ -34,6 +34,7 @@
   - **YARA Rules Engine**: ships with a curated macOS YARA ruleset (`~/.macshield/rules/macshield_macos.yar`), supports dropping custom `.yar` files, and includes one-click Homebrew YARA installation in-app.
   - **ClamAV Integration**: one-click in-app Homebrew ClamAV installation, automatic `freshclam.conf` setup, and signature database updates (`freshclam`).
 - **Locked Quarantine Vault (`~/.macshield/quarantine/`)**: isolates detected files and strips all permissions (`chmod 000`), supporting safe restoration or permanent deletion.
+- **Scheduled Quick Scans & 7-Day Score History**: configure daily or weekly scheduled quick scans at your preferred hour and track 7-day security score trends directly on the Overview dashboard.
 - **Built-in EICAR Self-Test**: verify end-to-end detection and quarantine safely with a single click.
 
 ### 4. Real-Time Watchers, Alert Deduplication & 3 Response Modes

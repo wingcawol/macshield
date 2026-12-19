@@ -23,6 +23,7 @@ struct NetworkFirewallView: View {
             let q = uiState.connectionSearchText.lowercased()
             return conn.processName.lowercased().contains(q) ||
                 conn.remoteAddress.lowercased().contains(q) ||
+                conn.remoteHostname.lowercased().contains(q) ||
                 conn.localPort.lowercased().contains(q) ||
                 conn.remotePort.lowercased().contains(q) ||
                 conn.processPath.lowercased().contains(q)
@@ -218,7 +219,7 @@ struct NetworkFirewallView: View {
 
                         Spacer()
 
-                        TextField("프로세스, IP, 포트 검색...", text: $uiState.connectionSearchText)
+                        TextField("프로세스, IP, 호스트명, 포트 검색...", text: $uiState.connectionSearchText)
                             .textFieldStyle(.roundedBorder)
                             .frame(width: 240)
                     }
@@ -283,6 +284,13 @@ struct NetworkFirewallView: View {
                     Text("\(conn.localAddress):\(conn.localPort) → \(conn.remoteEndpoint)")
                         .font(.caption.monospaced())
                         .foregroundStyle(.primary)
+                    if !conn.remoteHostname.isEmpty {
+                        Text("(\(conn.remoteHostname))")
+                            .font(.caption2.monospaced())
+                            .foregroundStyle(.blue)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
                     if !conn.state.isEmpty {
                         Text("[\(conn.state)]")
                             .font(.caption2)

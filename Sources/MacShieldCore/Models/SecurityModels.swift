@@ -103,6 +103,7 @@ public struct NetworkConnection: Identifiable, Hashable, Codable, Sendable {
     public let localPort: String
     public let remoteAddress: String
     public let remotePort: String
+    public let remoteHostname: String
     public let state: String
     public let isExternal: Bool
     public let isListening: Bool
@@ -123,6 +124,7 @@ public struct NetworkConnection: Identifiable, Hashable, Codable, Sendable {
         localPort: String,
         remoteAddress: String,
         remotePort: String,
+        remoteHostname: String = "",
         state: String,
         isExternal: Bool,
         isListening: Bool,
@@ -142,6 +144,7 @@ public struct NetworkConnection: Identifiable, Hashable, Codable, Sendable {
         self.localPort = localPort
         self.remoteAddress = remoteAddress
         self.remotePort = remotePort
+        self.remoteHostname = remoteHostname
         self.state = state
         self.isExternal = isExternal
         self.isListening = isListening
@@ -223,6 +226,7 @@ public enum HardeningAction: String, Codable, Sendable {
     case enableGatekeeper
     case openFileVaultSettings
     case openSharingSettings
+    case openPrivacySettings
 }
 
 public struct SecurityAuditItem: Identifiable, Codable, Sendable {
@@ -264,6 +268,7 @@ public enum PersistenceDomain: String, Codable, Sendable {
     case browserExtension = "브라우저 확장프로그램"
     case cronJob = "Cron 작업"
     case shellProfile = "셸 시작 스크립트"
+    case gitHook = "Git 전역 훅"
 }
 
 public struct PersistenceItem: Identifiable, Hashable, Codable, Sendable {
@@ -654,6 +659,46 @@ public enum UpdateStatus: Equatable, Sendable {
     case failed(String)
 }
 
+public enum ScheduledScanCadence: String, Codable, CaseIterable, Identifiable, Sendable {
+    case off = "off"
+    case daily = "daily"
+    case weekly = "weekly"
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .off: return "사용 안 함 (수동)"
+        case .daily: return "매일 자동 빠른 검사"
+        case .weekly: return "매주 자동 빠른 검사"
+        }
+    }
+
+    public var intervalSeconds: TimeInterval {
+        switch self {
+        case .off: return .infinity
+        case .daily: return 24 * 3600
+        case .weekly: return 7 * 24 * 3600
+        }
+    }
+}
+
+public struct ScoreHistoryPoint: Identifiable, Codable, Equatable, Sendable {
+    public let id: String
+    public let date: Date
+    public var score: Int
+    public var unresolvedAlerts: Int
+    public var externalConnections: Int
+
+    public init(id: String, date: Date, score: Int, unresolvedAlerts: Int, externalConnections: Int) {
+        self.id = id
+        self.date = date
+        self.score = score
+        self.unresolvedAlerts = unresolvedAlerts
+        self.externalConnections = externalConnections
+    }
+}
+
 // MARK: - Settings
 
 public struct ShieldSettings: Codable, Sendable {
@@ -668,6 +713,8 @@ public struct ShieldSettings: Codable, Sendable {
     public var autoSyncThreatIntel: Bool
     public var autoCheckUpdates: Bool
     public var networkPollIntervalSeconds: Int
+    public var scheduledScanCadence: ScheduledScanCadence
+    public var scheduledScanHour: Int
     public var trustedProcessNames: [String]
     public var trustedIPs: [String]
     public var trustedPersistenceLabels: [String]
@@ -685,6 +732,8 @@ public struct ShieldSettings: Codable, Sendable {
         autoSyncThreatIntel: Bool = true,
         autoCheckUpdates: Bool = true,
         networkPollIntervalSeconds: Int = 8,
+        scheduledScanCadence: ScheduledScanCadence = .daily,
+        scheduledScanHour: Int = 10,
         trustedProcessNames: [String] = [],
         trustedIPs: [String] = [],
         trustedPersistenceLabels: [String] = [],
@@ -701,6 +750,8 @@ public struct ShieldSettings: Codable, Sendable {
         self.autoSyncThreatIntel = autoSyncThreatIntel
         self.autoCheckUpdates = autoCheckUpdates
         self.networkPollIntervalSeconds = networkPollIntervalSeconds
+        self.scheduledScanCadence = scheduledScanCadence
+        self.scheduledScanHour = scheduledScanHour
         self.trustedProcessNames = trustedProcessNames
         self.trustedIPs = trustedIPs
         self.trustedPersistenceLabels = trustedPersistenceLabels
@@ -711,8 +762,8 @@ public struct ShieldSettings: Codable, Sendable {
         case responseMode, realtimeProtectionEnabled, monitorNetworkEnabled,
              monitorPersistenceEnabled, monitorDownloadsEnabled, monitorVolumesEnabled,
              clipboardGuardEnabled, notificationsEnabled, autoSyncThreatIntel,
-             autoCheckUpdates, networkPollIntervalSeconds, trustedProcessNames, trustedIPs,
-             trustedPersistenceLabels, excludedScanPaths
+             autoCheckUpdates, networkPollIntervalSeconds, scheduledScanCadence, scheduledScanHour,
+             trustedProcessNames, trustedIPs, trustedPersistenceLabels, excludedScanPaths
     }
 
     public init(from decoder: Decoder) throws {
@@ -728,6 +779,8 @@ public struct ShieldSettings: Codable, Sendable {
         self.autoSyncThreatIntel = try c.decodeIfPresent(Bool.self, forKey: .autoSyncThreatIntel) ?? true
         self.autoCheckUpdates = try c.decodeIfPresent(Bool.self, forKey: .autoCheckUpdates) ?? true
         self.networkPollIntervalSeconds = try c.decodeIfPresent(Int.self, forKey: .networkPollIntervalSeconds) ?? 8
+        self.scheduledScanCadence = try c.decodeIfPresent(ScheduledScanCadence.self, forKey: .scheduledScanCadence) ?? .daily
+        self.scheduledScanHour = try c.decodeIfPresent(Int.self, forKey: .scheduledScanHour) ?? 10
         self.trustedProcessNames = try c.decodeIfPresent([String].self, forKey: .trustedProcessNames) ?? []
         self.trustedIPs = try c.decodeIfPresent([String].self, forKey: .trustedIPs) ?? []
         self.trustedPersistenceLabels = try c.decodeIfPresent([String].self, forKey: .trustedPersistenceLabels) ?? []

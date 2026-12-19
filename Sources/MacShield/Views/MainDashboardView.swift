@@ -316,6 +316,40 @@ struct OverviewView: View {
                     )
                 }
 
+                // 7-Day Security Score Trend & Scheduled Scan Card
+                SectionCard(
+                    title: "최근 보안 점수 추이 & 자동 예약 검사",
+                    subtitle: "\(coordinator.nextScheduledScanSummary)\(coordinator.lastScheduledScanAt.map { " · 최근 예약 실행: \($0.formatted(date: .abbreviated, time: .shortened))" } ?? "")",
+                    icon: "chart.bar.xaxis"
+                ) {
+                    let recentPoints = Array(coordinator.scoreHistory.suffix(7))
+                    if recentPoints.isEmpty {
+                        Text("보안 점검을 완료하면 최근 7일간의 보안 점수 추이가 자동으로 기록됩니다.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        HStack(alignment: .bottom, spacing: 12) {
+                            ForEach(recentPoints) { point in
+                                let barColor: Color = point.score >= 85 ? .green : (point.score >= 60 ? .orange : .red)
+                                let barHeight = max(12.0, Double(point.score) * 0.56)
+                                VStack(spacing: 4) {
+                                    Text("\(point.score)")
+                                        .font(.caption2.monospacedDigit().weight(.semibold))
+                                        .foregroundStyle(barColor)
+                                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                        .fill(barColor.gradient)
+                                        .frame(width: 28, height: barHeight)
+                                    Text(String(point.id.suffix(5)))
+                                        .font(.caption2.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                }
+                                .frame(maxWidth: .infinity)
+                            }
+                        }
+                        .padding(.top, 4)
+                    }
+                }
+
                 // Response Mode Selector Card
                 SectionCard(
                     title: "위협 대응 모드",

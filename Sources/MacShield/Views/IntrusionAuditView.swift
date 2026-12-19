@@ -52,7 +52,7 @@ struct IntrusionAuditView: View {
     private var systemPostureSection: some View {
         SectionCard(
             title: "macOS 핵심 보안 설정 및 하이재킹 진단",
-            subtitle: "SIP, FileVault, Gatekeeper, 방화벽, SSH/VNC, XProtect, /etc/hosts 변조, SSH 키 및 시스템 프록시 하이재킹을 점검합니다.",
+            subtitle: "SIP, FileVault, Gatekeeper, 방화벽, SSH/VNC, XProtect, /etc/hosts 변조, SSH 키, 프록시, TCC 민감 권한 및 전역 DYLD 주입을 점검합니다.",
             icon: "checkmark.shield"
         ) {
             VStack(spacing: 10) {
@@ -110,7 +110,7 @@ struct IntrusionAuditView: View {
 
         return SectionCard(
             title: "자동 실행 · 백도어 · 브라우저 확장 검사 (\(displayed.count)건)",
-            subtitle: "LaunchAgents/Daemons, 인증 플러그인, Cron, 셸 프로필(.zshrc) 및 고위험 브라우저 확장프로그램(Chrome·Arc·Brave·Edge)을 검사합니다.",
+            subtitle: "LaunchAgents/Daemons, 인증 플러그인, Cron, 셸 프로필(.zshrc), Git 전역 훅 및 브라우저 확장(Chrome·Safari·Firefox·Arc·Brave·Edge)을 검사합니다.",
             icon: "gearshape.2.fill"
         ) {
             Toggle("의심 항목만 보기 (\(coordinator.suspiciousPersistenceCount)건)", isOn: $uiState.showSuspiciousPersistenceOnly)
@@ -212,7 +212,7 @@ struct IntrusionAuditView: View {
     private var suspiciousProcessesSection: some View {
         SectionCard(
             title: "의심 프로세스 및 침투 행위 감시 (\(coordinator.suspiciousProcesses.count)건)",
-            subtitle: "리버스 셸, 무단 암호화폐 채굴기, 원격 파이프 실행, 키체인 탈취 명령을 탐지합니다.",
+            subtitle: "PPID 프로세스 계보(Kill-Chain), 리버스 셸, 무단 암호화폐 채굴기, 원격 파이프 실행 및 키체인 탈취 명령을 탐지합니다.",
             icon: "cpu"
         ) {
             if coordinator.suspiciousProcesses.isEmpty {
@@ -272,6 +272,7 @@ struct IntrusionAuditView: View {
         case .enableGatekeeper: return "Gatekeeper 켜기"
         case .openFileVaultSettings: return "FileVault 열기"
         case .openSharingSettings: return "공유 설정 열기"
+        case .openPrivacySettings: return "개인정보 설정 열기"
         }
     }
 }

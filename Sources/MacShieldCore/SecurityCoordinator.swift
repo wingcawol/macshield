@@ -32,6 +32,8 @@ public final class SecurityCoordinator: ObservableObject {
     @Published public var updateStatus: UpdateStatus = .idle
     @Published public var remoteRulesSummary: RemoteRulesSummary = RemoteRulesSummary()
     @Published public var performanceMetrics: EnginePerformanceMetrics = EnginePerformanceMetrics()
+    @Published public var scoreHistory: [ScoreHistoryPoint] = []
+    @Published public var lastScheduledScanAt: Date?
 
     @Published public var isRefreshingNetwork: Bool = false
     @Published public var isRefreshingAudit: Bool = false
@@ -48,6 +50,7 @@ public final class SecurityCoordinator: ObservableObject {
     private var realtimeLoopTask: Task<Void, Never>?
     private var clipboardLoopTask: Task<Void, Never>?
     private var periodicSyncTask: Task<Void, Never>?
+    private var scheduledScanTask: Task<Void, Never>?
     private var scanTask: Task<Void, Never>?
     private var downloadsWatcher: DirectoryWatcher?
     private var volumesWatcher: DirectoryWatcher?
@@ -55,8 +58,10 @@ public final class SecurityCoordinator: ObservableObject {
     private var globalLaunchAgentWatcher: DirectoryWatcher?
 
     private let settingsKey = "com.macshield.settings.v1"
+    private let lastScheduledScanKey = "com.macshield.lastScheduledScanAt"
     private let userDefaults: UserDefaults
     private let alertsFileURL: URL
+    private let scoreHistoryFileURL: URL
 
     public init(
         networkService: NetworkMonitorService = NetworkMonitorService(),
@@ -85,6 +90,7 @@ public final class SecurityCoordinator: ObservableObject {
         let baseDir = storageDirectory ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".macshield")
         try? FileManager.default.createDirectory(at: baseDir, withIntermediateDirectories: true)
         self.alertsFileURL = baseDir.appendingPathComponent("alerts.json")
+        self.scoreHistoryFileURL = baseDir.appendingPathComponent("score_history.json")
 
         if let data = userDefaults.data(forKey: settingsKey),
            let decoded = try? JSONDecoder().decode(ShieldSettings.self, from: data) {
@@ -106,6 +112,10 @@ public final class SecurityCoordinator: ObservableObject {
             remoteYaraSyncedAt: externalEnginesService.lastRemoteYaraSyncDate()
         )
         self.alerts = Self.deduplicateAlerts(loadPersistedAlerts())
+        self.scoreHistory = loadScoreHistory()
+        if let ts = userDefaults.object(forKey: lastScheduledScanKey) as? Double, ts > 0 {
+            self.lastScheduledScanAt = Date(timeIntervalSince1970: ts)
+        }
 
         NotificationService.shared.requestAuthorizationIfPossible()
     }
@@ -168,6 +178,41 @@ public final class SecurityCoordinator: ObservableObject {
         }
     }
 
+    public var nextScheduledScanSummary: String {
+        switch settings.scheduledScanCadence {
+        case .off:
+            return "자동 예약 검사 꺼짐"
+        case .daily:
+            return String(format: "매일 %02d:00 자동 빠른 검사", settings.scheduledScanHour)
+        case .weekly:
+            return String(format: "매주 %02d:00 자동 빠른 검사", settings.scheduledScanHour)
+        }
+    }
+
+    nonisolated public static func isScheduledScanDue(
+        cadence: ScheduledScanCadence,
+        scheduledHour: Int,
+        lastRun: Date?,
+        now: Date = Date(),
+        calendar: Calendar = .current
+    ) -> Bool {
+        guard cadence != .off else { return false }
+        let clampedHour = max(0, min(23, scheduledHour))
+        let currentHour = calendar.component(.hour, from: now)
+        guard currentHour >= clampedHour else { return false }
+
+        guard let lastRun else { return true }
+
+        switch cadence {
+        case .off:
+            return false
+        case .daily:
+            return !calendar.isDate(lastRun, inSameDayAs: now)
+        case .weekly:
+            return now.timeIntervalSince(lastRun) >= 7 * 24 * 3600 - 1800
+        }
+    }
+
     // MARK: - Lifecycle & Realtime Watchers
 
     public func startProtection() {
@@ -191,19 +236,54 @@ public final class SecurityCoordinator: ObservableObject {
         }
         restartWatchers()
         startPeriodicCloudSyncLoop()
+        startScheduledScanLoop()
     }
 
     public func stopProtection() {
+        stopRealtimeWatchers()
+        periodicSyncTask?.cancel()
+        periodicSyncTask = nil
+        scheduledScanTask?.cancel()
+        scheduledScanTask = nil
+    }
+
+    private func stopRealtimeWatchers() {
         realtimeLoopTask?.cancel()
         realtimeLoopTask = nil
         clipboardLoopTask?.cancel()
         clipboardLoopTask = nil
-        periodicSyncTask?.cancel()
-        periodicSyncTask = nil
         downloadsWatcher?.stop()
         volumesWatcher?.stop()
         userLaunchAgentWatcher?.stop()
         globalLaunchAgentWatcher?.stop()
+    }
+
+    private func startScheduledScanLoop() {
+        scheduledScanTask?.cancel()
+        scheduledScanTask = nil
+        guard settings.scheduledScanCadence != .off else { return }
+
+        scheduledScanTask = Task { [weak self] in
+            // Initial grace delay after app launch before evaluating scheduled scan
+            try? await Task.sleep(nanoseconds: 90 * 1_000_000_000)
+            while !Task.isCancelled {
+                guard let self else { break }
+                if !self.scanProgress.isScanning,
+                   Self.isScheduledScanDue(
+                       cadence: self.settings.scheduledScanCadence,
+                       scheduledHour: self.settings.scheduledScanHour,
+                       lastRun: self.lastScheduledScanAt
+                   ) {
+                    let now = Date()
+                    self.lastScheduledScanAt = now
+                    self.userDefaults.set(now.timeIntervalSince1970, forKey: self.lastScheduledScanKey)
+                    self.showBanner("예약된 자동 빠른 악성코드 검사를 시작합니다.")
+                    self.startQuickScan()
+                }
+                // Check again every 30 minutes
+                try? await Task.sleep(nanoseconds: 1800 * 1_000_000_000)
+            }
+        }
     }
 
     private func startPeriodicCloudSyncLoop() {
@@ -232,10 +312,11 @@ public final class SecurityCoordinator: ObservableObject {
             userDefaults.set(data, forKey: settingsKey)
         }
         restartWatchers()
+        startScheduledScanLoop()
     }
 
     public func restartWatchers() {
-        stopProtection()
+        stopRealtimeWatchers()
         guard settings.realtimeProtectionEnabled else { return }
 
         let home = FileManager.default.homeDirectoryForCurrentUser.path
@@ -335,6 +416,7 @@ public final class SecurityCoordinator: ObservableObject {
             showBanner("최신 보안 규칙(\(currentAppVersion)) 재검사 결과, 과거 오탐 알림 \(autoCleared)건을 자동 해소했습니다.")
         }
         lastRefreshTime = Date()
+        recordScoreSnapshot()
     }
 
     public func refreshNetwork(triggerRealtimeAlerts: Bool = false) async {
@@ -1667,6 +1749,44 @@ public final class SecurityCoordinator: ObservableObject {
     private func savePersistedAlerts() {
         if let data = try? JSONEncoder().encode(alerts) {
             try? data.write(to: alertsFileURL, options: .atomic)
+        }
+    }
+
+    public func recordScoreSnapshot(now: Date = Date()) {
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "en_US_POSIX")
+        df.dateFormat = "yyyy-MM-dd"
+        let todayKey = df.string(from: now)
+
+        let point = ScoreHistoryPoint(
+            id: todayKey,
+            date: now,
+            score: securityScore,
+            unresolvedAlerts: unresolvedAlerts.count,
+            externalConnections: externalConnectionCount
+        )
+
+        var updated = scoreHistory.filter { $0.id != todayKey }
+        updated.append(point)
+        updated.sort { $0.id < $1.id }
+        if updated.count > 14 {
+            updated = Array(updated.suffix(14))
+        }
+        scoreHistory = updated
+        saveScoreHistory()
+    }
+
+    private func loadScoreHistory() -> [ScoreHistoryPoint] {
+        guard let data = try? Data(contentsOf: scoreHistoryFileURL),
+              let decoded = try? JSONDecoder().decode([ScoreHistoryPoint].self, from: data) else {
+            return []
+        }
+        return decoded.sorted { $0.id < $1.id }
+    }
+
+    private func saveScoreHistory() {
+        if let data = try? JSONEncoder().encode(scoreHistory) {
+            try? data.write(to: scoreHistoryFileURL, options: .atomic)
         }
     }
 }

@@ -98,6 +98,8 @@ public final class NetworkMonitorService: Sendable {
                 remoteRules: remoteRules
             )
 
+            let remoteHost = isExternal ? ReverseDNSService.shared.cachedHostnameOrSchedule(for: row.remoteAddress) : ""
+
             connections.append(NetworkConnection(
                 id: uniqueKey,
                 pid: row.pid,
@@ -109,6 +111,7 @@ public final class NetworkMonitorService: Sendable {
                 localPort: row.localPort,
                 remoteAddress: row.remoteAddress,
                 remotePort: row.remotePort,
+                remoteHostname: remoteHost,
                 state: row.state,
                 isExternal: isExternal,
                 isListening: isListening,

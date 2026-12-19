@@ -461,6 +461,37 @@ struct SettingsView: View {
                             in: 2...60,
                             step: 2
                         )
+
+                        Divider()
+
+                        HStack(spacing: 12) {
+                            Picker("자동 예약 빠른 검사", selection: Binding(
+                                get: { coordinator.settings.scheduledScanCadence },
+                                set: { val in coordinator.updateSettings { $0.scheduledScanCadence = val } }
+                            )) {
+                                ForEach(ScheduledScanCadence.allCases) { cadence in
+                                    Text(cadence.displayName).tag(cadence)
+                                }
+                            }
+                            .pickerStyle(.segmented)
+                            .frame(maxWidth: 320)
+
+                            if coordinator.settings.scheduledScanCadence != .off {
+                                Stepper(
+                                    String(format: "실행 시각: %02d:00", coordinator.settings.scheduledScanHour),
+                                    value: Binding(
+                                        get: { coordinator.settings.scheduledScanHour },
+                                        set: { val in coordinator.updateSettings { $0.scheduledScanHour = val } }
+                                    ),
+                                    in: 0...23,
+                                    step: 1
+                                )
+                            }
+                            Spacer()
+                        }
+                        Text(coordinator.nextScheduledScanSummary)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
                 }
 
