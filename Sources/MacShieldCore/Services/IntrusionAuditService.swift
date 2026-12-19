@@ -1584,11 +1584,14 @@ public final class IntrusionAuditService: Sendable {
         var text = commandLine
 
         // 0. Remove `$(cat <<'EOF' ... EOF)` text substitutions (e.g. `gh release create --notes "$(cat <<'EOF' ... EOF)"`)
-        //    which often contain nested double quotes and security terms like "xmrig" or "--donate-level".
+        //    and stdin text-file heredocs (e.g. `gh release edit --notes-file - <<'EOF' ... EOF`)
+        //    which often contain nested double quotes, install snippets (`curl | sh`), or security terms like "xmrig".
         //    Note: does NOT strip `bash <<EOF` / `sh <<EOF` executable heredocs!
         let catHeredocPatterns = [
             #""\$\(\s*cat\s+<<-?\s*['"]?([a-z0-9_]+)['"]?[\s\S]*?(?:\n|\\012)\1\s*\)""#,
-            #"\$\(\s*cat\s+<<-?\s*['"]?([a-z0-9_]+)['"]?[\s\S]*?(?:\n|\\012)\1\s*\)"#
+            #"\$\(\s*cat\s+<<-?\s*['"]?([a-z0-9_]+)['"]?[\s\S]*?(?:\n|\\012)\1\s*\)"#,
+            #"(?:^|\s)(?:--notes-file|--body-file|-F)(?:=|\s+)-\s*<<-?\s*['"]?([a-z0-9_]+)['"]?[\s\S]*?(?:\n|\\012)\1(?=\s|$)"#,
+            #"(?:^|\s)(?:--notes-file|--body-file|-F)(?:=|\s+)-\s*<<-?\s*['"]?[a-z0-9_]+['"]?[\s\S]*$"#
         ]
         for pattern in catHeredocPatterns {
             if let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) {

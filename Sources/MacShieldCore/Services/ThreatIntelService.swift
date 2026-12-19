@@ -68,8 +68,16 @@ public enum TrustedServiceIPs {
         "104.16.0.0/12", "172.64.0.0/13", "1.1.1.1/32", "1.0.0.1/32"
     ].compactMap(IPv4CIDR.init(cidrString:))
 
+    /// Dedicated first-party GitHub web/api/git edge ranges (from api.github.com/meta).
+    public static let githubCoreCIDRs: [IPv4CIDR] = [
+        "140.82.112.0/20", "192.30.252.0/22",
+        "20.200.245.0/24", "20.205.243.0/24", "20.27.177.0/24",
+        "20.207.73.0/24", "20.248.137.0/24", "20.201.28.0/24",
+        "20.26.156.0/24", "4.237.22.0/24"
+    ].compactMap(IPv4CIDR.init(cidrString:))
+
     public static let githubFastlyCIDRs: [IPv4CIDR] = [
-        "140.82.112.0/20", "185.199.108.0/22", "146.75.0.0/16", "151.101.0.0/16"
+        "185.199.108.0/22", "146.75.0.0/16", "151.101.0.0/16"
     ].compactMap(IPv4CIDR.init(cidrString:))
 
     public static let awsCloudFrontCIDRs: [IPv4CIDR] = [
@@ -97,6 +105,7 @@ public enum TrustedServiceIPs {
         guard let ipInt = IPv4CIDR.ipv4ToUInt32(ip) else { return nil }
         if googleCoreCIDRs.contains(where: { $0.contains(ipInt) }) { return "Google" }
         if appleCoreCIDRs.contains(where: { $0.contains(ipInt) }) { return "Apple" }
+        if githubCoreCIDRs.contains(where: { $0.contains(ipInt) }) { return "GitHub" }
         if googleCloudCIDRs.contains(where: { $0.contains(ipInt) }) { return "Google Cloud" }
         if cloudflareCIDRs.contains(where: { $0.contains(ipInt) }) { return "Cloudflare" }
         if githubFastlyCIDRs.contains(where: { $0.contains(ipInt) }) { return "GitHub/Fastly" }
@@ -106,7 +115,7 @@ public enum TrustedServiceIPs {
         return nil
     }
 
-    /// True for first-party Google/Apple core & public DNS ranges that must NEVER be blocked or flagged as C2.
+    /// True for first-party Google/Apple/GitHub core & public DNS ranges that must NEVER be blocked or flagged as C2.
     public static func isNeverBlockFirstParty(_ ip: String) -> Bool {
         let lower = ip.lowercased()
         if lower.hasPrefix("2607:f8b0:") || lower.hasPrefix("2001:4860:") || lower.hasPrefix("2620:149:") {
@@ -115,7 +124,8 @@ public enum TrustedServiceIPs {
         if ip == "1.1.1.1" || ip == "1.0.0.1" { return true }
         guard let ipInt = IPv4CIDR.ipv4ToUInt32(ip) else { return false }
         return googleCoreCIDRs.contains(where: { $0.contains(ipInt) }) ||
-            appleCoreCIDRs.contains(where: { $0.contains(ipInt) })
+            appleCoreCIDRs.contains(where: { $0.contains(ipInt) }) ||
+            githubCoreCIDRs.contains(where: { $0.contains(ipInt) })
     }
 
     /// True for shared public cloud/CDN ranges (GCP, Cloudflare, Fastly, AWS CloudFront, Akamai)
