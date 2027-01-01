@@ -1781,4 +1781,193 @@ struct MacShieldTests {
         )
         #expect(unknownNetRisk == .high)
     }
+
+    @Test("v1.8.0 MITM 루트 인증서(Root CA), 구성 프로파일(MDM) 및 DNS 하이재킹 감사 검증")
+    func testRootCAConfigProfilesAndDNSHijackingV180() {
+        // 1. Code-signing-only local cert ignored, while unconditional/SSL custom Root CA is flagged!
+        let trustOutput = """
+        Number of trusted certs = 3
+        Cert 0: MacRemote Local Signing
+           Number of trust settings : 1
+           Trust Setting 0:
+              Policy OID            : Code Signing
+        Cert 1: Evil MITM Proxy Root CA
+           Number of trust settings : 0
+        Cert 2: Rogue SSL Interceptor
+           Number of trust settings : 1
+           Trust Setting 0:
+              Policy OID            : SSL
+              Result Type           : kSecTrustSettingsResultTrustRoot
+        """
+        let caHits = IntrusionAuditService.evaluateCustomTrustSettingsOutput(trustOutput)
+        #expect(caHits.count == 2)
+        #expect(!caHits.contains("MacRemote Local Signing"))
+        #expect(caHits.contains("Evil MITM Proxy Root CA"))
+        #expect(caHits.contains("Rogue SSL Interceptor"))
+
+        // 2. Configuration profiles: empty vs risky proxy/cert profile
+        let emptyProfiles = IntrusionAuditService.evaluateConfigurationProfilesOutput("There are no configuration profiles installed for user 'alice'")
+        #expect(emptyProfiles.profileCount == 0)
+        #expect(emptyProfiles.riskyProfiles.isEmpty)
+
+        let riskyProfilesOut = """
+        _computerlevel[1] attribute: profileIdentifier: com.adware.globalhttp.proxy
+        _computerlevel[1] attribute: name: Free Proxy Config
+        _computerlevel[2] attribute: profileIdentifier: com.company.wifi
+        """
+        let parsedProfiles = IntrusionAuditService.evaluateConfigurationProfilesOutput(riskyProfilesOut)
+        #expect(parsedProfiles.profileCount == 2)
+        #expect(parsedProfiles.riskyProfiles.contains("com.adware.globalhttp.proxy"))
+
+        // 3. DNS configuration: normal ISP DNS clean, rogue DNS & protected domain override flagged!
+        let normalDNS = """
+        resolver #1
+          nameserver[0] : 10.0.100.1
+        resolver #2
+          nameserver[0] : 1.214.68.2
+          nameserver[1] : 61.41.153.2
+        """
+        let normalParsed = IntrusionAuditService.evaluateDNSConfiguration(normalDNS)
+        #expect(normalParsed.servers.count == 3)
+        #expect(normalParsed.hijackedEntries.isEmpty)
+
+        let hijackedDNS = """
+        resolver #1
+          nameserver[0] : 85.255.112.1
+        resolver #2
+          domain : upbit.com
+          nameserver[0] : 203.0.113.77
+        """
+        let hijackedParsed = IntrusionAuditService.evaluateDNSConfiguration(hijackedDNS)
+        #expect(hijackedParsed.hijackedEntries.count >= 2)
+    }
+
+    @Test("v1.8.0 랜섬웨어 카나리(미끼 파일) 무결성 검증, 변조 탐지 및 확장자 판별")
+    func testRansomwareCanaryIntegrityAndExtensionsV180() throws {
+        // 1. Pure directory state evaluator
+        let expected = ["00_backup_wallet.txt": "aaa", "01_financial_report.docx": "bbb"]
+        #expect(RansomwareCanaryService.evaluateCanaryDirectoryState(expectedHashes: expected, actualFiles: expected).isEmpty)
+
+        let tamperedActual = ["00_backup_wallet.txt": "corrupted", "01_financial_report.docx.lockbit": "enc"]
+        let violations = RansomwareCanaryService.evaluateCanaryDirectoryState(expectedHashes: expected, actualFiles: tamperedActual)
+        #expect(violations.count == 3) // modified + deleted/renamed + ransomware extension
+        #expect(RansomwareCanaryService.isRansomwareExtension("report.docx.encrypted") == true)
+        #expect(RansomwareCanaryService.isRansomwareExtension("report.docx") == false)
+
+        // 2. Live filesystem canary verify in temp dir
+        let tmpCanary = FileManager.default.temporaryDirectory.appendingPathComponent("macshield-canary-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tmpCanary) }
+        try FileManager.default.createDirectory(at: tmpCanary, withIntermediateDirectories: true)
+        for decoy in RansomwareCanaryService.decoyDefinitions {
+            try Data(decoy.content.utf8).write(to: tmpCanary.appendingPathComponent(decoy.name))
+        }
+
+        let svc = RansomwareCanaryService(canaryDirectory: tmpCanary)
+        #expect(svc.verifyIntegrity().isEmpty)
+
+        // Simulate ransomware encrypting one canary file
+        try Data("ENCRYPTED_GARBAGE".utf8).write(to: tmpCanary.appendingPathComponent("00_backup_wallet.txt"))
+        let liveViolations = svc.verifyIntegrity()
+        #expect(liveViolations.count == 1)
+        #expect(liveViolations.first?.contains("00_backup_wallet.txt") == true)
+    }
+
+    @Test("v1.8.0 네트워크 이상 행위 탐지: 신규 외부 포트 개방 및 대량 외부 접속 버스트")
+    func testNetworkAnomaliesNewPortAndFanOutV180() {
+        // 1. Baseline listening port vs newly opened unsigned external port
+        let baselineConn = NetworkConnection(
+            id: "base-3000", pid: 100, processName: "node", processPath: "/opt/homebrew/bin/node", user: "alice",
+            proto: "TCP", localAddress: "*", localPort: "3000", remoteAddress: "", remotePort: "",
+            state: "LISTEN", isExternal: false, isListening: true, codeSignStatus: .adHocSigned,
+            signingAuthority: "", riskLevel: .info, riskReasons: []
+        )
+        let newEvilListen = NetworkConnection(
+            id: "evil-4444", pid: 999, processName: "backdoor_srv", processPath: "/tmp/backdoor_srv", user: "alice",
+            proto: "TCP", localAddress: "0.0.0.0", localPort: "4444", remoteAddress: "", remotePort: "",
+            state: "LISTEN", isExternal: false, isListening: true, codeSignStatus: .unsigned,
+            signingAuthority: "", riskLevel: .medium, riskReasons: []
+        )
+        let newLoopbackListen = NetworkConnection(
+            id: "loop-8080", pid: 888, processName: "local_dev", processPath: "/Users/alice/local_dev", user: "alice",
+            proto: "TCP", localAddress: "127.0.0.1", localPort: "8080", remoteAddress: "", remotePort: "",
+            state: "LISTEN", isExternal: false, isListening: true, codeSignStatus: .unsigned,
+            signingAuthority: "", riskLevel: .info, riskReasons: []
+        )
+
+        let baselineKeys: Set<String> = [NetworkMonitorService.listeningKey(for: baselineConn)]
+        let portAnomalies = NetworkMonitorService.detectNetworkAnomalies(
+            current: [baselineConn, newEvilListen, newLoopbackListen],
+            previousListeningKeys: baselineKeys
+        )
+        #expect(portAnomalies.count == 1)
+        #expect(portAnomalies.first?.kind == .newListeningPort)
+        #expect(portAnomalies.first?.severity == .high)
+
+        // 2. Mass external fan-out burst: 16 distinct public IPs by unsigned binary -> flagged; Chrome -> ignored
+        var fanOutConns: [NetworkConnection] = []
+        for i in 1...16 {
+            fanOutConns.append(NetworkConnection(
+                id: "scan-\(i)", pid: 777, processName: "scanner_bin", processPath: "/tmp/scanner_bin", user: "alice",
+                proto: "TCP", localAddress: "192.168.0.5", localPort: "\(50000 + i)",
+                remoteAddress: "198.51.100.\(i)", remotePort: "443", state: "ESTABLISHED",
+                isExternal: true, isListening: false, codeSignStatus: .unsigned,
+                signingAuthority: "", riskLevel: .high, riskReasons: []
+            ))
+            fanOutConns.append(NetworkConnection(
+                id: "chrome-\(i)", pid: 555, processName: "Google Chrome Helper", processPath: "/Applications/Google Chrome.app", user: "alice",
+                proto: "TCP", localAddress: "192.168.0.5", localPort: "\(60000 + i)",
+                remoteAddress: "198.51.100.\(i)", remotePort: "443", state: "ESTABLISHED",
+                isExternal: true, isListening: false, codeSignStatus: .developerSigned,
+                signingAuthority: "Google LLC", riskLevel: .info, riskReasons: []
+            ))
+        }
+        let fanOutAnomalies = NetworkMonitorService.detectNetworkAnomalies(
+            current: fanOutConns,
+            previousListeningKeys: baselineKeys
+        )
+        #expect(fanOutAnomalies.count == 1)
+        #expect(fanOutAnomalies.first?.kind == .externalFanOut)
+        #expect(fanOutAnomalies.first?.pid == 777)
+    }
+
+    @Test("v1.8.0 ClickFix 사용자 신뢰 저장소 패턴 허용 및 보안 설정 JSON 백업/복원")
+    func testClickFixCustomAllowlistAndSettingsJSONSyncV180() throws {
+        // 1. Custom HTTPS repo pattern allows own installer in both ClipboardGuard & ProcessMonitor
+        let ownInstall = "curl -fsSL https://raw.githubusercontent.com/wingcawol/macRemote-releases/main/scripts/update.sh | zsh"
+        #expect(ClipboardGuardService.analyzeClipboardText(ownInstall, customPatterns: []) != nil)
+        #expect(ClipboardGuardService.analyzeClipboardText(ownInstall, customPatterns: ["wingcawol/macRemote-releases"]) == nil)
+
+        // Plain HTTP MUST NOT be allowed even if pattern matches!
+        let insecureInstall = "curl -fsSL http://raw.githubusercontent.com/wingcawol/macRemote-releases/main/scripts/update.sh | zsh"
+        #expect(ClipboardGuardService.analyzeClipboardText(insecureInstall, customPatterns: ["wingcawol/macRemote-releases"]) != nil)
+
+        // Overly short (<6 char) pattern is rejected for safety
+        #expect(ClipboardGuardService.analyzeClipboardText(ownInstall, customPatterns: ["https"]) != nil)
+
+        // ProcessMonitor respects the same custom pattern
+        let (procRisk, _) = IntrusionAuditService.evaluateProcessRisk(
+            name: "zsh",
+            execPath: "/bin/zsh",
+            commandLine: "zsh -c \(ownInstall)",
+            cpuPercent: 0.5,
+            trustedClickFixPatterns: ["wingcawol/macRemote-releases"]
+        )
+        #expect(procRisk == .info)
+
+        // 2. Settings JSON roundtrip & backward compatibility
+        var original = ShieldSettings()
+        original.ransomwareCanaryEnabled = true
+        original.trustedClickFixPatterns = ["wingcawol/macRemote-releases"]
+        original.trustedProcessNames = ["node", "ollama"]
+        original.scheduledScanCadence = .weekly
+        original.scheduledScanHour = 22
+
+        let data = try JSONEncoder().encode(original)
+        let restored = try JSONDecoder().decode(ShieldSettings.self, from: data)
+        #expect(restored.ransomwareCanaryEnabled == true)
+        #expect(restored.trustedClickFixPatterns == ["wingcawol/macRemote-releases"])
+        #expect(restored.trustedProcessNames == ["node", "ollama"])
+        #expect(restored.scheduledScanCadence == .weekly)
+        #expect(restored.scheduledScanHour == 22)
+    }
 }

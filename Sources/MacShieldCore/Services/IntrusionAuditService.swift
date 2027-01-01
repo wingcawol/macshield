@@ -5,7 +5,7 @@ public final class IntrusionAuditService: Sendable {
 
     // MARK: - System Security Posture Audit
 
-    public func runSystemAudit() async -> [SecurityAuditItem] {
+    public func runSystemAudit(threatIntel: ThreatIntelService? = nil) async -> [SecurityAuditItem] {
         async let sip = checkSIP()
         async let fileVault = checkFileVault()
         async let gatekeeper = checkGatekeeper()
@@ -19,8 +19,14 @@ public final class IntrusionAuditService: Sendable {
         async let proxy = checkSystemProxy()
         async let tccPrivacy = checkTCCPrivacyPermissions()
         async let dyldEnv = checkLaunchdGlobalDYLD()
+        async let rootCA = checkCustomRootCertificates()
+        async let profiles = checkConfigurationProfiles()
+        async let dnsHijack = checkDNSServerHijacking(threatIntel: threatIntel)
 
-        return await [sip, fileVault, gatekeeper, firewall, stealth, ssh, screenSharing, xprotect, hosts, sshKeys, proxy, tccPrivacy, dyldEnv]
+        return await [
+            sip, fileVault, gatekeeper, firewall, stealth, ssh, screenSharing,
+            xprotect, hosts, sshKeys, proxy, tccPrivacy, dyldEnv, rootCA, profiles, dnsHijack
+        ]
     }
 
     private func checkSIP() async -> SecurityAuditItem {
@@ -457,6 +463,259 @@ public final class IntrusionAuditService: Sendable {
         )
     }
 
+    private func checkCustomRootCertificates() async -> SecurityAuditItem {
+        async let adminRes = CommandRunner.run("/usr/bin/security", arguments: ["dump-trust-settings", "-d"], timeout: 4.0)
+        async let userRes = CommandRunner.run("/usr/bin/security", arguments: ["dump-trust-settings"], timeout: 4.0)
+        let adminOut = await adminRes.stdout
+        let userOut = await userRes.stdout
+
+        var hits = Self.evaluateCustomTrustSettingsOutput(adminOut)
+        for item in Self.evaluateCustomTrustSettingsOutput(userOut) where !hits.contains(item) {
+            hits.append(item)
+        }
+
+        if hits.isEmpty {
+            return SecurityAuditItem(
+                id: "root_ca",
+                category: "MITM 감청 점검",
+                title: "커스텀 루트 인증서(Root CA) SSL 신뢰 점검",
+                status: .pass,
+                currentValue: "정상 (의심 SSL 루트 인증서 없음)",
+                recommendation: "HTTPS 트래픽을 복호화·감청할 수 있는 비표준 SSL 루트 인증서가 신뢰 목록에 없습니다.",
+                weight: 5,
+                fixAction: nil
+            )
+        }
+
+        return SecurityAuditItem(
+            id: "root_ca",
+            category: "MITM 감청 점검",
+            title: "커스텀 루트 인증서(Root CA) SSL 신뢰 점검",
+            status: .warning,
+            currentValue: "커스텀 SSL 신뢰 인증서 \(hits.count)건 (\(hits.prefix(2).joined(separator: ", ")))",
+            recommendation: "직접 설치한 개발 프록시(mkcert·Charles 등)나 사내 인증서가 아니라면 HTTPS 감청(MITM) 악성코드일 수 있으므로 키체인 접근에서 신뢰를 해제하세요.",
+            weight: 10,
+            fixAction: nil
+        )
+    }
+
+    /// Parses `security dump-trust-settings` output and returns custom certificates granted SSL or unconditional root trust.
+    /// Ignores Code-Signing-only certificates (e.g. local Xcode/ad-hoc signing certs) and Apple built-in roots.
+    public static func evaluateCustomTrustSettingsOutput(_ output: String) -> [String] {
+        guard !output.isEmpty, !output.localizedCaseInsensitiveContains("No Trust Settings were found") else {
+            return []
+        }
+
+        var riskyCerts: [String] = []
+        var currentCert: String?
+        var currentLines: [String] = []
+
+        func flushCurrent() {
+            guard let name = currentCert else { return }
+            let lowerName = name.lowercased()
+            if lowerName.hasPrefix("apple ") || lowerName.contains("com.apple.") {
+                return
+            }
+
+            let joined = currentLines.joined(separator: "\n")
+            let lowerJoined = joined.lowercased()
+
+            // Explicit deny is safe (revocation/block)
+            if lowerJoined.contains("ksectrustsettingsresultdeny") && !lowerJoined.contains("trustroot") && !lowerJoined.contains("trustasroot") {
+                return
+            }
+
+            // In macOS Security framework, `Number of trust settings : 0` means UNCONDITIONAL global trust for all policies (including SSL)!
+            let isUnconditionalTrust = lowerJoined.contains("number of trust settings : 0")
+            let hasSSLPolicy = lowerJoined.contains("policy oid") && (lowerJoined.contains(": ssl") || lowerJoined.contains("1.2.840.113635.100.1.3"))
+            let hasCodeSignOnly = lowerJoined.contains("policy oid") && lowerJoined.contains("code signing") && !hasSSLPolicy && !isUnconditionalTrust
+            let hasExplicitTrustRoot = lowerJoined.contains("ksectrustsettingsresulttrustroot") || lowerJoined.contains("ksectrustsettingsresulttrustasroot")
+            let hasAnyPolicyOID = lowerJoined.contains("policy oid")
+
+            if !hasCodeSignOnly && (isUnconditionalTrust || hasSSLPolicy || (hasExplicitTrustRoot && !hasAnyPolicyOID)) {
+                if !riskyCerts.contains(name) {
+                    riskyCerts.append(name)
+                }
+            }
+        }
+
+        for rawLine in output.components(separatedBy: .newlines) {
+            let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("Cert "), let colon = trimmed.firstIndex(of: ":") {
+                flushCurrent()
+                currentCert = String(trimmed[trimmed.index(after: colon)...]).trimmingCharacters(in: .whitespaces)
+                currentLines = []
+            } else if currentCert != nil {
+                currentLines.append(trimmed)
+            }
+        }
+        flushCurrent()
+
+        return riskyCerts
+    }
+
+    private func checkConfigurationProfiles() async -> SecurityAuditItem {
+        let res = await CommandRunner.run("/usr/bin/profiles", arguments: ["list"], timeout: 4.0)
+        let combined = res.stdout + "\n" + res.stderr
+        let (count, risky) = Self.evaluateConfigurationProfilesOutput(combined)
+
+        if count == 0 {
+            return SecurityAuditItem(
+                id: "profiles",
+                category: "구성 프로파일(MDM)",
+                title: "macOS 구성 프로파일 · 브라우저 정책 하이재킹 점검",
+                status: .pass,
+                currentValue: "설치된 구성 프로파일 없음",
+                recommendation: "악성 프록시·루트 인증서·검색 엔진 하이재킹 구성 프로파일이 설치되어 있지 않습니다.",
+                weight: 5,
+                fixAction: nil
+            )
+        }
+
+        if !risky.isEmpty {
+            return SecurityAuditItem(
+                id: "profiles",
+                category: "구성 프로파일(MDM)",
+                title: "macOS 구성 프로파일 · 브라우저 정책 하이재킹 점검",
+                status: .warning,
+                currentValue: "주의 프로파일 \(risky.count)건 / 전체 \(count)건 (\(risky.prefix(2).joined(separator: ", ")))",
+                recommendation: "회사 MDM이 아닌 알 수 없는 구성 프로파일(프록시·VPN·인증서·브라우저 정책)이 있다면 즉시 제거하세요.",
+                weight: 10,
+                fixAction: .openProfilesSettings
+            )
+        }
+
+        return SecurityAuditItem(
+            id: "profiles",
+            category: "구성 프로파일(MDM)",
+            title: "macOS 구성 프로파일 · 브라우저 정책 하이재킹 점검",
+            status: .pass,
+            currentValue: "구성 프로파일 \(count)건 설치됨 (고위험 패턴 없음)",
+            recommendation: "직접 등록한 회사/학교 MDM 프로파일인지 기기 관리 설정에서 주기적으로 확인하세요.",
+            weight: 5,
+            fixAction: nil
+        )
+    }
+
+    public static func evaluateConfigurationProfilesOutput(_ output: String) -> (profileCount: Int, riskyProfiles: [String]) {
+        let lower = output.lowercased()
+        if lower.contains("no configuration profiles installed") || output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return (0, [])
+        }
+
+        let riskyKeywords = [
+            "proxy", "vpn", "cert", "root", "ca", "dns", "webfilter", "adware",
+            "search", "safari", "chrome", "hijack", "mitm", "globalhttp"
+        ]
+
+        var identifiers: [String] = []
+        var risky: [String] = []
+
+        for rawLine in output.components(separatedBy: .newlines) {
+            let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
+            guard trimmed.contains("profileIdentifier:") || trimmed.contains("attribute: name:") else { continue }
+            if let range = trimmed.range(of: "profileIdentifier:") {
+                let idVal = String(trimmed[range.upperBound...]).trimmingCharacters(in: .whitespaces)
+                if !idVal.isEmpty {
+                    identifiers.append(idVal)
+                    let lowerID = idVal.lowercased()
+                    if riskyKeywords.contains(where: { lowerID.contains($0) }) && !risky.contains(idVal) {
+                        risky.append(idVal)
+                    }
+                }
+            } else if let range = trimmed.range(of: "attribute: name:") {
+                let nameVal = String(trimmed[range.upperBound...]).trimmingCharacters(in: .whitespaces)
+                let lowerName = nameVal.lowercased()
+                if !nameVal.isEmpty && riskyKeywords.contains(where: { lowerName.contains($0) }) && !risky.contains(nameVal) {
+                    risky.append(nameVal)
+                }
+            }
+        }
+        return (identifiers.count, risky)
+    }
+
+    private func checkDNSServerHijacking(threatIntel: ThreatIntelService? = nil) async -> SecurityAuditItem {
+        let res = await CommandRunner.run("/usr/sbin/scutil", arguments: ["--dns"], timeout: 4.0)
+        let (servers, hijacked) = Self.evaluateDNSConfiguration(res.stdout, threatIntel: threatIntel)
+
+        if !hijacked.isEmpty {
+            return SecurityAuditItem(
+                id: "dns_hijack",
+                category: "네트워크 변조",
+                title: "DNS 서버 및 도메인 리졸버 하이재킹 점검",
+                status: .fail,
+                currentValue: "위험 DNS 설정 \(hijacked.count)건 (\(hijacked.prefix(2).joined(separator: ", ")))",
+                recommendation: "악성 IP로 지정된 DNS 서버 또는 주요 보안·금융 도메인 전용 하이재킹 리졸버가 감지되었습니다. 네트워크 설정에서 DNS를 초기화하세요.",
+                weight: 10,
+                fixAction: .openNetworkSettings
+            )
+        }
+
+        let summary = servers.isEmpty ? "시스템 기본값" : servers.prefix(3).joined(separator: ", ")
+        return SecurityAuditItem(
+            id: "dns_hijack",
+            category: "네트워크 변조",
+            title: "DNS 서버 및 도메인 리졸버 하이재킹 점검",
+            status: .pass,
+            currentValue: "정상 (활성 DNS: \(summary))",
+            recommendation: "위협 피드에 등록된 악성 DNS 서버나 주요 도메인 강제 리졸버 변조가 없습니다.",
+            weight: 5,
+            fixAction: nil
+        )
+    }
+
+    public static func evaluateDNSConfiguration(
+        _ output: String,
+        threatIntel: ThreatIntelService? = nil
+    ) -> (servers: [String], hijackedEntries: [String]) {
+        let protectedDomains = [
+            "apple.com", "icloud.com", "google.com", "github.com", "virustotal.com",
+            "malwarebytes.com", "binance.com", "coinbase.com", "upbit.com", "bithumb.com"
+        ]
+        // Known historical rogue DNS hijacker IPs (e.g., DNSChanger / adware rogue resolvers)
+        let knownRogueDNS: Set<String> = [
+            "85.255.112.1", "85.255.112.2", "93.188.160.1", "77.67.83.1"
+        ]
+
+        var servers: [String] = []
+        var hijacked: [String] = []
+        var currentDomain: String?
+
+        for rawLine in output.components(separatedBy: .newlines) {
+            let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("resolver #") {
+                currentDomain = nil
+                continue
+            }
+            if trimmed.hasPrefix("domain"), let colon = trimmed.firstIndex(of: ":") {
+                let dom = String(trimmed[trimmed.index(after: colon)...]).trimmingCharacters(in: .whitespaces).lowercased()
+                currentDomain = dom
+                if protectedDomains.contains(where: { dom == $0 || dom.hasSuffix(".\($0)") }) {
+                    let hit = "도메인 전용 리졸버 변조(\(dom))"
+                    if !hijacked.contains(hit) { hijacked.append(hit) }
+                }
+            } else if trimmed.hasPrefix("nameserver["), let colon = trimmed.firstIndex(of: ":") {
+                let ip = String(trimmed[trimmed.index(after: colon)...]).trimmingCharacters(in: .whitespaces)
+                guard !ip.isEmpty else { continue }
+                if !servers.contains(ip) {
+                    servers.append(ip)
+                }
+                if knownRogueDNS.contains(ip) {
+                    let hit = "알려진 악성 DNS(\(ip))"
+                    if !hijacked.contains(hit) { hijacked.append(hit) }
+                } else if let match = threatIntel?.matchIPDetailed(ip), !TrustedServiceIPs.isNeverBlockFirstParty(ip) {
+                    let hit = "위협 피드 일치 DNS(\(ip): \(match.description))"
+                    if !hijacked.contains(hit) { hijacked.append(hit) }
+                } else if let dom = currentDomain,
+                          protectedDomains.contains(where: { dom == $0 || dom.hasSuffix(".\($0)") }) {
+                    let hit = "\(dom) → \(ip)"
+                    if !hijacked.contains(hit) { hijacked.append(hit) }
+                }
+            }
+        }
+        return (servers, hijacked)
+    }
+
     public func applyHardening(_ action: HardeningAction) async -> (Bool, String) {
         switch action {
         case .enableFirewall:
@@ -480,6 +739,12 @@ public final class IntrusionAuditService: Sendable {
         case .openPrivacySettings:
             _ = await CommandRunner.run("/usr/bin/open", arguments: ["x-apple.systempreferences:com.apple.preference.security?Privacy"])
             return (true, "시스템 설정의 개인정보 보호 및 보안 화면을 열었습니다.")
+        case .openProfilesSettings:
+            _ = await CommandRunner.run("/usr/bin/open", arguments: ["x-apple.systempreferences:com.apple.Profiles-Settings.extension"])
+            return (true, "시스템 설정의 기기 관리(구성 프로파일) 화면을 열었습니다.")
+        case .openNetworkSettings:
+            _ = await CommandRunner.run("/usr/bin/open", arguments: ["x-apple.systempreferences:com.apple.Network-Settings.extension"])
+            return (true, "시스템 설정의 네트워크(DNS) 화면을 열었습니다.")
         }
     }
 
@@ -1303,7 +1568,8 @@ public final class IntrusionAuditService: Sendable {
     public func scanSuspiciousProcesses(
         trustedProcesses: Set<String> = [],
         externalActivePIDs: Set<Int32> = [],
-        remoteRules: RemoteSecurityRules? = nil
+        remoteRules: RemoteSecurityRules? = nil,
+        trustedClickFixPatterns: [String] = []
     ) async -> [SuspiciousProcess] {
         let nativeRecords = await Task.detached(priority: .utility) {
             NativeProcessScanner.listAllProcesses()
@@ -1314,7 +1580,8 @@ public final class IntrusionAuditService: Sendable {
                 nativeRecords,
                 trustedProcesses: trustedProcesses,
                 externalActivePIDs: externalActivePIDs,
-                remoteRules: remoteRules
+                remoteRules: remoteRules,
+                trustedClickFixPatterns: trustedClickFixPatterns
             )
         }
 
@@ -1326,7 +1593,55 @@ public final class IntrusionAuditService: Sendable {
             trustedProcesses: trustedProcesses,
             externalActivePIDs: externalActivePIDs,
             remoteRules: remoteRules,
-            checkLiveQuarantine: true
+            checkLiveQuarantine: true,
+            trustedClickFixPatterns: trustedClickFixPatterns
+        )
+    }
+
+    public func inspectConnectionSnapshot(
+        for conn: NetworkConnection,
+        allConnections: [NetworkConnection]
+    ) async -> ProcessInspectionSnapshot {
+        let records = await Task.detached(priority: .userInitiated) {
+            NativeProcessScanner.listAllProcesses()
+        }.value
+
+        var parentMap: [Int32: (name: String, ppid: Int32)] = [:]
+        parentMap.reserveCapacity(records.count)
+        var targetRecord: NativeProcessRecord?
+        for rec in records {
+            parentMap[rec.pid] = (name: rec.name, ppid: rec.ppid)
+            if rec.pid == conn.pid {
+                targetRecord = rec
+            }
+        }
+
+        let chain = Self.buildParentChain(for: conn.pid, parentMap: parentMap, maxDepth: 5)
+        let siblings = Array(Set(
+            allConnections
+                .filter { $0.pid == conn.pid && $0.id != conn.id && !$0.remoteEndpoint.isEmpty }
+                .map { $0.remoteHostname.isEmpty ? $0.remoteEndpoint : "\($0.remoteEndpoint) (\($0.remoteHostname))" }
+        )).sorted()
+
+        return ProcessInspectionSnapshot(
+            id: conn.id,
+            pid: conn.pid,
+            ppid: targetRecord?.ppid ?? 0,
+            user: targetRecord?.user ?? conn.user,
+            processName: conn.processName,
+            executablePath: !conn.processPath.isEmpty ? conn.processPath : (targetRecord?.executablePath ?? ""),
+            commandLine: targetRecord?.commandLine ?? "",
+            parentChain: chain,
+            codeSignStatus: conn.codeSignStatus,
+            signingAuthority: conn.signingAuthority,
+            localEndpoint: "\(conn.localAddress):\(conn.localPort)",
+            remoteEndpoint: conn.remoteEndpoint,
+            remoteAddress: conn.remoteAddress,
+            remoteHostname: conn.remoteHostname,
+            serviceLabel: conn.isExternal ? TrustedServiceIPs.serviceName(for: conn.remoteAddress) : nil,
+            riskLevel: conn.riskLevel,
+            riskReasons: conn.riskReasons,
+            siblingEndpoints: Array(siblings.prefix(12))
         )
     }
 
@@ -1426,7 +1741,8 @@ public final class IntrusionAuditService: Sendable {
         _ records: [NativeProcessRecord],
         trustedProcesses: Set<String> = [],
         externalActivePIDs: Set<Int32> = [],
-        remoteRules: RemoteSecurityRules? = nil
+        remoteRules: RemoteSecurityRules? = nil,
+        trustedClickFixPatterns: [String] = []
     ) -> [SuspiciousProcess] {
         var suspicious: [SuspiciousProcess] = []
         let myPID = getpid()
@@ -1454,7 +1770,8 @@ public final class IntrusionAuditService: Sendable {
                 hasQuarantine: quarantineFlag,
                 hasExternalNetwork: externalActivePIDs.contains(rec.pid),
                 trustedProcesses: trustedProcesses,
-                remoteRules: remoteRules
+                remoteRules: remoteRules,
+                trustedClickFixPatterns: trustedClickFixPatterns
             )
 
             let chain = buildParentChain(for: rec.pid, parentMap: parentMap)
@@ -1491,7 +1808,8 @@ public final class IntrusionAuditService: Sendable {
         trustedProcesses: Set<String> = [],
         externalActivePIDs: Set<Int32> = [],
         remoteRules: RemoteSecurityRules? = nil,
-        checkLiveQuarantine: Bool = false
+        checkLiveQuarantine: Bool = false,
+        trustedClickFixPatterns: [String] = []
     ) -> [SuspiciousProcess] {
         var suspicious: [SuspiciousProcess] = []
         let myPID = getpid()
@@ -1546,7 +1864,8 @@ public final class IntrusionAuditService: Sendable {
                 hasQuarantine: quarantineFlag,
                 hasExternalNetwork: externalActivePIDs.contains(row.pid),
                 trustedProcesses: trustedProcesses,
-                remoteRules: remoteRules
+                remoteRules: remoteRules,
+                trustedClickFixPatterns: trustedClickFixPatterns
             )
 
             let chain = buildParentChain(for: row.pid, parentMap: parentMap)
@@ -1631,7 +1950,8 @@ public final class IntrusionAuditService: Sendable {
         hasQuarantine: Bool? = nil,
         hasExternalNetwork: Bool = false,
         trustedProcesses: Set<String> = [],
-        remoteRules: RemoteSecurityRules? = nil
+        remoteRules: RemoteSecurityRules? = nil,
+        trustedClickFixPatterns: [String] = []
     ) -> (ThreatSeverity, [String]) {
         var severity: ThreatSeverity = .info
         var reasons: [String] = []
@@ -1669,7 +1989,11 @@ public final class IntrusionAuditService: Sendable {
              sanitizedArgs.contains("|sh") || sanitizedArgs.contains("|bash") || sanitizedArgs.contains("|zsh"))
         if hasDownloadAndPipe {
             let extraHosts = remoteRules?.trustedInstallerHosts ?? []
-            if !ClipboardGuardService.isTrustedInstallCommand(sanitizedArgs, extraHosts: extraHosts) {
+            if !ClipboardGuardService.isTrustedInstallCommand(
+                sanitizedArgs,
+                extraHosts: extraHosts,
+                customPatterns: trustedClickFixPatterns
+            ) {
                 elevate(.high, reason: "원격 스크립트 다운로드 후 즉시 실행 감지")
             }
         }

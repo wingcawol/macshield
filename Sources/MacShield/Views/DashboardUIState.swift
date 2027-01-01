@@ -51,6 +51,7 @@ final class DashboardUIState: ObservableObject {
     @Published var connectionSearchText: String = ""
     @Published var manualIPInput: String = ""
     @Published var manualReasonInput: String = "사용자 수동 차단"
+    @Published var inspectedConnection: ProcessInspectionSnapshot? = nil
 
     // IntrusionAuditView state
     @Published var auditSubTab: AuditSubTab = .posture
@@ -58,11 +59,14 @@ final class DashboardUIState: ObservableObject {
 
     // AlertsLogView state
     @Published var selectedAlertCategory: AlertCategory? = nil
+    @Published var selectedAlertSeverity: ThreatSeverity? = nil
+    @Published var alertSearchText: String = ""
     @Published var unresolvedAlertsOnly: Bool = false
 
     // SettingsView state
     @Published var newTrustedProcess: String = ""
     @Published var newTrustedIP: String = ""
+    @Published var newClickFixPattern: String = ""
 
     // ReportSubmissionSheet state
     @Published var isShowingReportSheet: Bool = false

@@ -29,7 +29,7 @@ public final class ClipboardGuardService: @unchecked Sendable {
     }
 
     @MainActor
-    public func checkForNewThreat(extraTrustedHosts: [String] = []) -> ClipboardThreatFinding? {
+    public func checkForNewThreat(extraTrustedHosts: [String] = [], customPatterns: [String] = []) -> ClipboardThreatFinding? {
         let pb = NSPasteboard.general
         let currentCount = pb.changeCount
         guard currentCount != lastChangeCount else { return nil }
@@ -38,7 +38,7 @@ public final class ClipboardGuardService: @unchecked Sendable {
         guard let text = pb.string(forType: .string), !text.isEmpty, text.count <= 16_384 else {
             return nil
         }
-        return Self.analyzeClipboardText(text, extraTrustedHosts: extraTrustedHosts)
+        return Self.analyzeClipboardText(text, extraTrustedHosts: extraTrustedHosts, customPatterns: customPatterns)
     }
 
     @MainActor
@@ -61,16 +61,36 @@ public final class ClipboardGuardService: @unchecked Sendable {
         "ollama.com/install.sh"
     ]
 
-    public static func isTrustedInstallCommand(_ text: String, extraHosts: [String] = []) -> Bool {
+    public static func isTrustedInstallCommand(
+        _ text: String,
+        extraHosts: [String] = [],
+        customPatterns: [String] = []
+    ) -> Bool {
         let lower = text.lowercased()
         if builtInTrustedInstallHosts.contains(where: { lower.contains($0) }) {
             return true
         }
-        return extraHosts.contains(where: { !$0.isEmpty && lower.contains($0.lowercased()) })
+        if extraHosts.contains(where: { !$0.isEmpty && lower.contains($0.lowercased()) }) {
+            return true
+        }
+        // User-configured trusted URL/repo patterns (strictly require HTTPS and >= 6 chars to avoid overly broad matches)
+        if lower.contains("https://") {
+            for raw in customPatterns {
+                let pat = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if pat.count >= 6 && lower.contains(pat) {
+                    return true
+                }
+            }
+        }
+        return false
     }
 
     /// Pure, unit-testable ClickFix / malicious terminal command analyzer.
-    public static func analyzeClipboardText(_ text: String, extraTrustedHosts: [String] = []) -> ClipboardThreatFinding? {
+    public static func analyzeClipboardText(
+        _ text: String,
+        extraTrustedHosts: [String] = [],
+        customPatterns: [String] = []
+    ) -> ClipboardThreatFinding? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.count >= 12 else { return nil }
         let lower = trimmed.lowercased()
@@ -93,7 +113,7 @@ public final class ClipboardGuardService: @unchecked Sendable {
             lower.contains("|sh") || lower.contains("|bash") || lower.contains("|zsh") ||
             lower.contains("| osascript")
         if hasRemoteFetch && hasShellPipe {
-            if isTrustedInstallCommand(lower, extraHosts: extraTrustedHosts) {
+            if isTrustedInstallCommand(lower, extraHosts: extraTrustedHosts, customPatterns: customPatterns) {
                 return nil
             }
             return ClipboardThreatFinding(

@@ -227,6 +227,8 @@ public enum HardeningAction: String, Codable, Sendable {
     case openFileVaultSettings
     case openSharingSettings
     case openPrivacySettings
+    case openProfilesSettings
+    case openNetworkSettings
 }
 
 public struct SecurityAuditItem: Identifiable, Codable, Sendable {
@@ -699,6 +701,125 @@ public struct ScoreHistoryPoint: Identifiable, Codable, Equatable, Sendable {
     }
 }
 
+public struct NetworkAnomaly: Identifiable, Equatable, Sendable {
+    public enum Kind: String, Sendable {
+        case newListeningPort = "신규 외부 포트 개방"
+        case externalFanOut = "대량 외부 접속 버스트"
+    }
+
+    public let id: String
+    public let kind: Kind
+    public let severity: ThreatSeverity
+    public let pid: Int32
+    public let processName: String
+    public let title: String
+    public let details: String
+    public let remoteAddress: String
+
+    public init(
+        id: String,
+        kind: Kind,
+        severity: ThreatSeverity,
+        pid: Int32,
+        processName: String,
+        title: String,
+        details: String,
+        remoteAddress: String = ""
+    ) {
+        self.id = id
+        self.kind = kind
+        self.severity = severity
+        self.pid = pid
+        self.processName = processName
+        self.title = title
+        self.details = details
+        self.remoteAddress = remoteAddress
+    }
+}
+
+public struct ProcessInspectionSnapshot: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let pid: Int32
+    public let ppid: Int32
+    public let user: String
+    public let processName: String
+    public let executablePath: String
+    public let commandLine: String
+    public let parentChain: [String]
+    public let codeSignStatus: CodeSignStatus
+    public let signingAuthority: String
+    public let localEndpoint: String
+    public let remoteEndpoint: String
+    public let remoteAddress: String
+    public let remoteHostname: String
+    public let serviceLabel: String?
+    public let riskLevel: ThreatSeverity
+    public let riskReasons: [String]
+    public let siblingEndpoints: [String]
+
+    public init(
+        id: String,
+        pid: Int32,
+        ppid: Int32,
+        user: String,
+        processName: String,
+        executablePath: String,
+        commandLine: String,
+        parentChain: [String],
+        codeSignStatus: CodeSignStatus,
+        signingAuthority: String,
+        localEndpoint: String,
+        remoteEndpoint: String,
+        remoteAddress: String,
+        remoteHostname: String,
+        serviceLabel: String?,
+        riskLevel: ThreatSeverity,
+        riskReasons: [String],
+        siblingEndpoints: [String]
+    ) {
+        self.id = id
+        self.pid = pid
+        self.ppid = ppid
+        self.user = user
+        self.processName = processName
+        self.executablePath = executablePath
+        self.commandLine = commandLine
+        self.parentChain = parentChain
+        self.codeSignStatus = codeSignStatus
+        self.signingAuthority = signingAuthority
+        self.localEndpoint = localEndpoint
+        self.remoteEndpoint = remoteEndpoint
+        self.remoteAddress = remoteAddress
+        self.remoteHostname = remoteHostname
+        self.serviceLabel = serviceLabel
+        self.riskLevel = riskLevel
+        self.riskReasons = riskReasons
+        self.siblingEndpoints = siblingEndpoints
+    }
+}
+
+public struct CanaryStatus: Equatable, Sendable {
+    public var isActive: Bool
+    public var monitoredDirectory: String
+    public var fileCount: Int
+    public var lastVerifiedAt: Date?
+    public var lastAlertAt: Date?
+
+    public init(
+        isActive: Bool = false,
+        monitoredDirectory: String = "",
+        fileCount: Int = 0,
+        lastVerifiedAt: Date? = nil,
+        lastAlertAt: Date? = nil
+    ) {
+        self.isActive = isActive
+        self.monitoredDirectory = monitoredDirectory
+        self.fileCount = fileCount
+        self.lastVerifiedAt = lastVerifiedAt
+        self.lastAlertAt = lastAlertAt
+    }
+}
+
 // MARK: - Settings
 
 public struct ShieldSettings: Codable, Sendable {
@@ -709,6 +830,7 @@ public struct ShieldSettings: Codable, Sendable {
     public var monitorDownloadsEnabled: Bool
     public var monitorVolumesEnabled: Bool
     public var clipboardGuardEnabled: Bool
+    public var ransomwareCanaryEnabled: Bool
     public var notificationsEnabled: Bool
     public var autoSyncThreatIntel: Bool
     public var autoCheckUpdates: Bool
@@ -719,6 +841,7 @@ public struct ShieldSettings: Codable, Sendable {
     public var trustedIPs: [String]
     public var trustedPersistenceLabels: [String]
     public var excludedScanPaths: [String]
+    public var trustedClickFixPatterns: [String]
 
     public init(
         responseMode: ResponseMode = .askBeforeAction,
@@ -728,6 +851,7 @@ public struct ShieldSettings: Codable, Sendable {
         monitorDownloadsEnabled: Bool = true,
         monitorVolumesEnabled: Bool = true,
         clipboardGuardEnabled: Bool = true,
+        ransomwareCanaryEnabled: Bool = true,
         notificationsEnabled: Bool = true,
         autoSyncThreatIntel: Bool = true,
         autoCheckUpdates: Bool = true,
@@ -737,7 +861,8 @@ public struct ShieldSettings: Codable, Sendable {
         trustedProcessNames: [String] = [],
         trustedIPs: [String] = [],
         trustedPersistenceLabels: [String] = [],
-        excludedScanPaths: [String] = []
+        excludedScanPaths: [String] = [],
+        trustedClickFixPatterns: [String] = []
     ) {
         self.responseMode = responseMode
         self.realtimeProtectionEnabled = realtimeProtectionEnabled
@@ -746,6 +871,7 @@ public struct ShieldSettings: Codable, Sendable {
         self.monitorDownloadsEnabled = monitorDownloadsEnabled
         self.monitorVolumesEnabled = monitorVolumesEnabled
         self.clipboardGuardEnabled = clipboardGuardEnabled
+        self.ransomwareCanaryEnabled = ransomwareCanaryEnabled
         self.notificationsEnabled = notificationsEnabled
         self.autoSyncThreatIntel = autoSyncThreatIntel
         self.autoCheckUpdates = autoCheckUpdates
@@ -756,14 +882,16 @@ public struct ShieldSettings: Codable, Sendable {
         self.trustedIPs = trustedIPs
         self.trustedPersistenceLabels = trustedPersistenceLabels
         self.excludedScanPaths = excludedScanPaths
+        self.trustedClickFixPatterns = trustedClickFixPatterns
     }
 
     private enum CodingKeys: String, CodingKey {
         case responseMode, realtimeProtectionEnabled, monitorNetworkEnabled,
              monitorPersistenceEnabled, monitorDownloadsEnabled, monitorVolumesEnabled,
-             clipboardGuardEnabled, notificationsEnabled, autoSyncThreatIntel,
+             clipboardGuardEnabled, ransomwareCanaryEnabled, notificationsEnabled, autoSyncThreatIntel,
              autoCheckUpdates, networkPollIntervalSeconds, scheduledScanCadence, scheduledScanHour,
-             trustedProcessNames, trustedIPs, trustedPersistenceLabels, excludedScanPaths
+             trustedProcessNames, trustedIPs, trustedPersistenceLabels, excludedScanPaths,
+             trustedClickFixPatterns
     }
 
     public init(from decoder: Decoder) throws {
@@ -775,6 +903,7 @@ public struct ShieldSettings: Codable, Sendable {
         self.monitorDownloadsEnabled = try c.decodeIfPresent(Bool.self, forKey: .monitorDownloadsEnabled) ?? true
         self.monitorVolumesEnabled = try c.decodeIfPresent(Bool.self, forKey: .monitorVolumesEnabled) ?? true
         self.clipboardGuardEnabled = try c.decodeIfPresent(Bool.self, forKey: .clipboardGuardEnabled) ?? true
+        self.ransomwareCanaryEnabled = try c.decodeIfPresent(Bool.self, forKey: .ransomwareCanaryEnabled) ?? true
         self.notificationsEnabled = try c.decodeIfPresent(Bool.self, forKey: .notificationsEnabled) ?? true
         self.autoSyncThreatIntel = try c.decodeIfPresent(Bool.self, forKey: .autoSyncThreatIntel) ?? true
         self.autoCheckUpdates = try c.decodeIfPresent(Bool.self, forKey: .autoCheckUpdates) ?? true
@@ -785,5 +914,6 @@ public struct ShieldSettings: Codable, Sendable {
         self.trustedIPs = try c.decodeIfPresent([String].self, forKey: .trustedIPs) ?? []
         self.trustedPersistenceLabels = try c.decodeIfPresent([String].self, forKey: .trustedPersistenceLabels) ?? []
         self.excludedScanPaths = try c.decodeIfPresent([String].self, forKey: .excludedScanPaths) ?? []
+        self.trustedClickFixPatterns = try c.decodeIfPresent([String].self, forKey: .trustedClickFixPatterns) ?? []
     }
 }

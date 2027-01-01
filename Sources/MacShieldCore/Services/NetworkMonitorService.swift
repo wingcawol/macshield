@@ -449,6 +449,98 @@ public final class NetworkMonitorService: Sendable {
         return (severity, reasons)
     }
 
+    // MARK: - Network Anomaly Detection (New External Ports & Fan-Out Burst)
+
+    public static func listeningKey(for conn: NetworkConnection) -> String {
+        "\(conn.processName)|\(conn.proto)|\(conn.localPort)"
+    }
+
+    /// Detects two high-signal runtime network anomalies without spamming normal apps:
+    /// 1. A non-Apple, non-major-vendor process opening a NEW externally reachable listening port (`*`/`0.0.0.0`/`::`).
+    /// 2. An unsigned or unrecognized process suddenly opening >= 15 distinct public IP connections simultaneously (scan/worm/exfil).
+    public static func detectNetworkAnomalies(
+        current: [NetworkConnection],
+        previousListeningKeys: Set<String>,
+        trustedProcesses: Set<String> = [],
+        remoteRules: RemoteSecurityRules? = nil
+    ) -> [NetworkAnomaly] {
+        var anomalies: [NetworkAnomaly] = []
+        let extraVendors = remoteRules?.trustedSigningVendors ?? []
+        let remoteTrustedProcs = Set(remoteRules?.trustedProcessNames ?? [])
+
+        // 1. Newly opened externally-reachable listening ports (ignore loopback & initial baseline)
+        if !previousListeningKeys.isEmpty {
+            var seenNewKeys: Set<String> = []
+            for conn in current where conn.isListening {
+                let isLoopback = conn.localAddress == "127.0.0.1" || conn.localAddress == "::1" || conn.localAddress.lowercased() == "localhost"
+                if isLoopback { continue }
+
+                let key = listeningKey(for: conn)
+                guard !previousListeningKeys.contains(key), seenNewKeys.insert(key).inserted else { continue }
+
+                let isTrusted = trustedProcesses.contains(conn.processName) ||
+                    remoteTrustedProcs.contains(conn.processName) ||
+                    conn.codeSignStatus == .appleSigned ||
+                    isRecognizedVendor(conn.signingAuthority, extraVendors: extraVendors)
+                if isTrusted { continue }
+
+                let sev: ThreatSeverity = (conn.codeSignStatus == .unsigned || conn.codeSignStatus == .invalid) ? .high : .medium
+                anomalies.append(NetworkAnomaly(
+                    id: "new-port-\(key)",
+                    kind: .newListeningPort,
+                    severity: sev,
+                    pid: conn.pid,
+                    processName: conn.processName,
+                    title: "신규 외부 수신 포트 개방 감지: \(conn.processName) (포트 \(conn.localPort))",
+                    details: "\(conn.processName)(PID \(conn.pid))가 외부 접근 가능한 \(conn.proto) 포트 \(conn.localAddress):\(conn.localPort)를 새로 열었습니다.\n서명: \(conn.codeSignStatus.rawValue)\n경로: \(conn.processPath)"
+                ))
+            }
+        }
+
+        // 2. External connection fan-out burst (>= 15 distinct public IPs by a non-browser, non-trusted/major-vendor process)
+        let normalFanOutApps: Set<String> = [
+            "google chrome", "google chrome helper", "safari", "firefox", "arc", "brave browser",
+            "microsoft edge", "vivaldi", "opera", "chromium", "webkit", "nsurlsessiond",
+            "trustd", "cloudd", "dropbox", "onedrive", "syncthing", "transmission", "qbittorrent",
+            "docker", "com.docker.backend", "tailscaled", "wireguard-go", "cloudflared"
+        ]
+
+        var externalIPsByPID: [Int32: (conn: NetworkConnection, ips: Set<String>)] = [:]
+        for conn in current where conn.isExternal && !conn.remoteAddress.isEmpty {
+            if var entry = externalIPsByPID[conn.pid] {
+                entry.ips.insert(conn.remoteAddress)
+                externalIPsByPID[conn.pid] = entry
+            } else {
+                externalIPsByPID[conn.pid] = (conn, [conn.remoteAddress])
+            }
+        }
+
+        for (pid, info) in externalIPsByPID where info.ips.count >= 15 {
+            let conn = info.conn
+            let lowerName = conn.processName.lowercased()
+            let isTrusted = trustedProcesses.contains(conn.processName) ||
+                remoteTrustedProcs.contains(conn.processName) ||
+                conn.codeSignStatus == .appleSigned ||
+                isRecognizedVendor(conn.signingAuthority, extraVendors: extraVendors) ||
+                normalFanOutApps.contains(where: { lowerName.contains($0) })
+            if isTrusted { continue }
+
+            let sampleIPs = info.ips.sorted().prefix(4).joined(separator: ", ")
+            anomalies.append(NetworkAnomaly(
+                id: "fanout-\(pid)-\(conn.processName)",
+                kind: .externalFanOut,
+                severity: .high,
+                pid: pid,
+                processName: conn.processName,
+                title: "대량 외부 접속 버스트 감지: \(conn.processName) (PID \(pid))",
+                details: "미검증 프로세스 \(conn.processName)가 동시에 \(info.ips.count)개의 서로 다른 외부 공인 IP로 연결 중입니다 (예: \(sampleIPs)). 포트 스캔·봇넷·데이터 유출 여부를 확인하세요.\n서명: \(conn.codeSignStatus.rawValue)\n경로: \(conn.processPath)",
+                remoteAddress: info.ips.sorted().first ?? ""
+            ))
+        }
+
+        return anomalies
+    }
+
     // MARK: - Firewall Status & Hardening
 
     public func fetchFirewallStatus() async -> FirewallStatus {

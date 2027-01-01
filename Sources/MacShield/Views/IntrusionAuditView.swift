@@ -52,7 +52,7 @@ struct IntrusionAuditView: View {
     private var systemPostureSection: some View {
         SectionCard(
             title: "macOS 핵심 보안 설정 및 하이재킹 진단",
-            subtitle: "SIP, FileVault, Gatekeeper, 방화벽, SSH/VNC, XProtect, /etc/hosts 변조, SSH 키, 프록시, TCC 민감 권한 및 전역 DYLD 주입을 점검합니다.",
+            subtitle: "SIP, FileVault, Gatekeeper, 방화벽, SSH/VNC, XProtect, /etc/hosts, SSH 키, 프록시, TCC 민감 권한, 전역 DYLD, MITM 루트 인증서(Root CA), 구성 프로파일(MDM) 및 DNS 하이재킹을 점검합니다.",
             icon: "checkmark.shield"
         ) {
             VStack(spacing: 10) {
@@ -273,6 +273,8 @@ struct IntrusionAuditView: View {
         case .openFileVaultSettings: return "FileVault 열기"
         case .openSharingSettings: return "공유 설정 열기"
         case .openPrivacySettings: return "개인정보 설정 열기"
+        case .openProfilesSettings: return "프로파일 설정 열기"
+        case .openNetworkSettings: return "네트워크 설정 열기"
         }
     }
 }

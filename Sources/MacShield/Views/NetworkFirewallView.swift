@@ -240,6 +240,13 @@ struct NetworkFirewallView: View {
             }
             .padding(20)
         }
+        .sheet(item: $uiState.inspectedConnection) { snapshot in
+            ConnectionInspectorSheet(
+                snapshot: snapshot,
+                coordinator: coordinator,
+                onDismiss: { uiState.inspectedConnection = nil }
+            )
+        }
     }
 
     private func connectionRow(_ conn: NetworkConnection) -> some View {
@@ -316,6 +323,17 @@ struct NetworkFirewallView: View {
             Spacer()
 
             HStack(spacing: 6) {
+                Button {
+                    Task {
+                        let snap = await coordinator.inspectConnection(conn)
+                        uiState.inspectedConnection = snap
+                    }
+                } label: {
+                    Label("상세", systemImage: "info.circle")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+
                 if conn.isExternal && !conn.remoteAddress.isEmpty {
                     Button("IP 차단") {
                         Task {
@@ -374,5 +392,130 @@ struct NetworkFirewallView: View {
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .stroke(conn.riskLevel >= .high ? Color.red.opacity(0.25) : Color.primary.opacity(0.06), lineWidth: 1)
         )
+    }
+}
+
+private struct ConnectionInspectorSheet: View {
+    let snapshot: ProcessInspectionSnapshot
+    @ObservedObject var coordinator: SecurityCoordinator
+    let onDismiss: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 8) {
+                        Text(snapshot.processName)
+                            .font(.title3.weight(.bold))
+                        SeverityBadge(severity: snapshot.riskLevel)
+                        Text("PID \(snapshot.pid) · PPID \(snapshot.ppid)")
+                            .font(.caption.monospaced())
+                            .foregroundStyle(.secondary)
+                    }
+                    Text("연결 & 프로세스 계보 상세 인스펙터")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("닫기") { onDismiss() }
+                    .buttonStyle(.bordered)
+            }
+
+            Divider()
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    inspectorRow(label: "네트워크 엔드포인트", value: "\(snapshot.localEndpoint) → \(snapshot.remoteEndpoint)")
+                    if !snapshot.remoteHostname.isEmpty {
+                        inspectorRow(label: "역방향 DNS (PTR)", value: snapshot.remoteHostname)
+                    }
+                    if let svc = snapshot.serviceLabel {
+                        inspectorRow(label: "인식된 공식 서비스", value: svc)
+                    }
+                    inspectorRow(
+                        label: "코드 서명 / 발급자",
+                        value: snapshot.signingAuthority.isEmpty
+                            ? snapshot.codeSignStatus.rawValue
+                            : "\(snapshot.codeSignStatus.rawValue) (\(snapshot.signingAuthority))"
+                    )
+                    if !snapshot.parentChain.isEmpty {
+                        inspectorRow(
+                            label: "부모 프로세스 계보 (PPID)",
+                            value: (snapshot.parentChain + [snapshot.processName]).joined(separator: " → ")
+                        )
+                    }
+                    if !snapshot.executablePath.isEmpty {
+                        inspectorRow(label: "실행 바이너리 경로", value: snapshot.executablePath, monospaced: true)
+                    }
+                    if !snapshot.commandLine.isEmpty {
+                        inspectorRow(label: "전체 실행 명령줄", value: snapshot.commandLine, monospaced: true)
+                    }
+                    if !snapshot.riskReasons.isEmpty {
+                        inspectorRow(label: "위험 판정 사유", value: snapshot.riskReasons.joined(separator: "\n"))
+                    }
+                    if !snapshot.siblingEndpoints.isEmpty {
+                        inspectorRow(
+                            label: "동일 프로세스(PID \(snapshot.pid))의 다른 활성 연결 (\(snapshot.siblingEndpoints.count)건)",
+                            value: snapshot.siblingEndpoints.joined(separator: "\n"),
+                            monospaced: true
+                        )
+                    }
+                }
+            }
+
+            Divider()
+
+            HStack(spacing: 10) {
+                if !snapshot.remoteAddress.isEmpty {
+                    Button {
+                        Task {
+                            await coordinator.blockIP(snapshot.remoteAddress, reason: "\(snapshot.processName) 상세 인스펙터에서 차단")
+                            onDismiss()
+                        }
+                    } label: {
+                        Label("IP(\(snapshot.remoteAddress)) PF 차단", systemImage: "hand.raised.fill")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.red)
+                }
+
+                Button {
+                    Task {
+                        await coordinator.terminateProcess(pid: snapshot.pid, force: false)
+                        onDismiss()
+                    }
+                } label: {
+                    Label("프로세스 종료", systemImage: "xmark.octagon")
+                }
+                .buttonStyle(.bordered)
+
+                Button {
+                    coordinator.trustProcess(snapshot.processName)
+                    onDismiss()
+                } label: {
+                    Label("프로세스 신뢰", systemImage: "checkmark.seal")
+                }
+                .buttonStyle(.bordered)
+                .tint(.green)
+
+                Spacer()
+            }
+        }
+        .padding(20)
+        .frame(minWidth: 560, minHeight: 420)
+    }
+
+    private func inspectorRow(label: String, value: String, monospaced: Bool = false) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(label)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+            Text(value)
+                .font(monospaced ? .caption.monospaced() : .subheadline)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(8)
+                .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
+        }
     }
 }

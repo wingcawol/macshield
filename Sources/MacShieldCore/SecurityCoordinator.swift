@@ -13,6 +13,7 @@ public final class SecurityCoordinator: ObservableObject {
     public let updateService: AutoUpdateService
     public let remoteRulesService: RemoteRulesService
     public let clipboardGuardService: ClipboardGuardService
+    public let ransomwareCanaryService: RansomwareCanaryService
 
     // Published State
     @Published public var settings: ShieldSettings
@@ -34,6 +35,7 @@ public final class SecurityCoordinator: ObservableObject {
     @Published public var performanceMetrics: EnginePerformanceMetrics = EnginePerformanceMetrics()
     @Published public var scoreHistory: [ScoreHistoryPoint] = []
     @Published public var lastScheduledScanAt: Date?
+    @Published public var canaryStatus: CanaryStatus = CanaryStatus()
 
     @Published public var isRefreshingNetwork: Bool = false
     @Published public var isRefreshingAudit: Bool = false
@@ -56,6 +58,7 @@ public final class SecurityCoordinator: ObservableObject {
     private var volumesWatcher: DirectoryWatcher?
     private var userLaunchAgentWatcher: DirectoryWatcher?
     private var globalLaunchAgentWatcher: DirectoryWatcher?
+    private var knownListeningKeys: Set<String> = []
 
     private let settingsKey = "com.macshield.settings.v1"
     private let lastScheduledScanKey = "com.macshield.lastScheduledScanAt"
@@ -73,6 +76,7 @@ public final class SecurityCoordinator: ObservableObject {
         updateService: AutoUpdateService = AutoUpdateService(),
         remoteRulesService: RemoteRulesService = RemoteRulesService(),
         clipboardGuardService: ClipboardGuardService = ClipboardGuardService(),
+        ransomwareCanaryService: RansomwareCanaryService? = nil,
         storageDirectory: URL? = nil,
         userDefaults: UserDefaults = .standard
     ) {
@@ -89,6 +93,7 @@ public final class SecurityCoordinator: ObservableObject {
 
         let baseDir = storageDirectory ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".macshield")
         try? FileManager.default.createDirectory(at: baseDir, withIntermediateDirectories: true)
+        self.ransomwareCanaryService = ransomwareCanaryService ?? RansomwareCanaryService(canaryDirectory: baseDir.appendingPathComponent("canary"))
         self.alertsFileURL = baseDir.appendingPathComponent("alerts.json")
         self.scoreHistoryFileURL = baseDir.appendingPathComponent("score_history.json")
 
@@ -113,6 +118,7 @@ public final class SecurityCoordinator: ObservableObject {
         )
         self.alerts = Self.deduplicateAlerts(loadPersistedAlerts())
         self.scoreHistory = loadScoreHistory()
+        self.canaryStatus = self.ransomwareCanaryService.currentStatus()
         if let ts = userDefaults.object(forKey: lastScheduledScanKey) as? Double, ts > 0 {
             self.lastScheduledScanAt = Date(timeIntervalSince1970: ts)
         }
@@ -256,6 +262,8 @@ public final class SecurityCoordinator: ObservableObject {
         volumesWatcher?.stop()
         userLaunchAgentWatcher?.stop()
         globalLaunchAgentWatcher?.stop()
+        ransomwareCanaryService.stop()
+        canaryStatus = ransomwareCanaryService.currentStatus()
     }
 
     private func startScheduledScanLoop() {
@@ -349,7 +357,8 @@ public final class SecurityCoordinator: ObservableObject {
                     if Task.isCancelled { break }
                     guard let self else { break }
                     if let finding = self.clipboardGuardService.checkForNewThreat(
-                        extraTrustedHosts: self.remoteRulesService.currentRules().trustedInstallerHosts
+                        extraTrustedHosts: self.remoteRulesService.currentRules().trustedInstallerHosts,
+                        customPatterns: self.settings.trustedClickFixPatterns
                     ) {
                         await self.dispatchThreatAlert(
                             category: .intrusion,
@@ -381,6 +390,19 @@ public final class SecurityCoordinator: ObservableObject {
             }
             globalWatcher.start()
             globalLaunchAgentWatcher = globalWatcher
+        }
+
+        if settings.ransomwareCanaryEnabled {
+            ransomwareCanaryService.start { [weak self] violations in
+                Task { @MainActor [weak self] in
+                    await self?.handleRansomwareCanaryTamper(violations)
+                }
+            }
+            Task { [weak self] in
+                try? await Task.sleep(nanoseconds: 400_000_000)
+                guard let self else { return }
+                self.canaryStatus = self.ransomwareCanaryService.currentStatus()
+            }
         }
 
         realtimeLoopTask = Task { [weak self] in
@@ -492,6 +514,34 @@ public final class SecurityCoordinator: ObservableObject {
                     dedupKey: dedupKey
                 )
             }
+
+            // Detect newly opened external listening ports & mass external IP fan-out bursts
+            let anomalies = NetworkMonitorService.detectNetworkAnomalies(
+                current: scanned,
+                previousListeningKeys: knownListeningKeys,
+                trustedProcesses: trustedProcs,
+                remoteRules: activeRemoteRules
+            )
+            for anomaly in anomalies {
+                let act: AlertActionKind = anomaly.remoteAddress.isEmpty
+                    ? .killProcess(anomaly.pid, anomaly.processName)
+                    : .terminateAndBlock(anomaly.pid, anomaly.processName, anomaly.remoteAddress)
+                await dispatchThreatAlert(
+                    category: .network,
+                    severity: anomaly.severity,
+                    title: anomaly.title,
+                    details: anomaly.details,
+                    recommendedAction: "직접 실행한 서버나 앱이 아니라면 프로세스를 종료하고 방화벽을 점검하세요.",
+                    actionKind: act,
+                    dedupKey: "anomaly-\(anomaly.id)"
+                )
+            }
+        }
+
+        // Update listening-port baseline after anomaly evaluation
+        let currentListening = Set(scanned.filter(\.isListening).map(NetworkMonitorService.listeningKey(for:)))
+        if !currentListening.isEmpty {
+            knownListeningKeys.formUnion(currentListening)
         }
     }
 
@@ -503,7 +553,7 @@ public final class SecurityCoordinator: ObservableObject {
         let started = CFAbsoluteTimeGetCurrent()
         let trustedLabels = Set(settings.trustedPersistenceLabels)
         let activeRules = remoteRulesService.currentRules()
-        async let audit = auditService.runSystemAudit()
+        async let audit = auditService.runSystemAudit(threatIntel: threatIntelService)
         async let persist = auditService.scanPersistence(trustedLabels: trustedLabels, remoteRules: activeRules)
 
         self.auditItems = await audit
@@ -521,7 +571,8 @@ public final class SecurityCoordinator: ObservableObject {
         let found = await auditService.scanSuspiciousProcesses(
             trustedProcesses: trustedProcs,
             externalActivePIDs: externalPIDs,
-            remoteRules: activeRules
+            remoteRules: activeRules,
+            trustedClickFixPatterns: settings.trustedClickFixPatterns
         )
         self.performanceMetrics.lastProcessScanMs = (CFAbsoluteTimeGetCurrent() - started) * 1000.0
         self.performanceMetrics.residentMemoryMB = NativeProcessScanner.currentProcessResidentMemoryMB()
@@ -1787,6 +1838,80 @@ public final class SecurityCoordinator: ObservableObject {
     private func saveScoreHistory() {
         if let data = try? JSONEncoder().encode(scoreHistory) {
             try? data.write(to: scoreHistoryFileURL, options: .atomic)
+        }
+    }
+
+    // MARK: - v1.8.0 Ransomware Canary, Process Inspector, ClickFix Allowlist & Settings Sync
+
+    private func handleRansomwareCanaryTamper(_ violations: [String]) async {
+        canaryStatus = ransomwareCanaryService.currentStatus()
+        await dispatchThreatAlert(
+            category: .malware,
+            severity: .critical,
+            title: "랜섬웨어 카나리(미끼 파일) 무단 변조 탐지!",
+            details: "보호 중인 미끼 파일(\(ransomwareCanaryService.canaryDirectory.path))이 외부 프로세스에 의해 변경되었습니다.\n사유: \(violations.joined(separator: " | "))",
+            recommendedAction: "랜섬웨어 암호화 공격 가능성이 매우 높습니다. 즉시 네트워크를 분리하고 실행 중인 의심 프로세스를 종료하세요.",
+            actionKind: .none,
+            dedupKey: "ransomware-canary-\(violations.first ?? "tamper")"
+        )
+        // Re-arm decoy files after alerting so protection stays active
+        ransomwareCanaryService.rearm()
+        canaryStatus = ransomwareCanaryService.currentStatus()
+    }
+
+    public func verifyAndRearmCanary() {
+        let violations = ransomwareCanaryService.verifyIntegrity()
+        if violations.isEmpty {
+            canaryStatus = ransomwareCanaryService.currentStatus()
+            showBanner("랜섬웨어 카나리 미끼 파일(\(canaryStatus.fileCount)개) 무결성 정상 확인됨.")
+        } else {
+            ransomwareCanaryService.rearm()
+            canaryStatus = ransomwareCanaryService.currentStatus()
+            showBanner("손상된 카나리 미끼 파일을 복구 및 재무장했습니다 (\(violations.count)건).")
+        }
+    }
+
+    public func inspectConnection(_ conn: NetworkConnection) async -> ProcessInspectionSnapshot {
+        await auditService.inspectConnectionSnapshot(for: conn, allConnections: connections)
+    }
+
+    public func addTrustedClickFixPattern(_ rawPattern: String) {
+        let trimmed = rawPattern.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 6 else {
+            showBanner("ClickFix 허용 패턴은 보안을 위해 6자 이상(예: owner/repo-name) 입력해야 합니다.")
+            return
+        }
+        if !settings.trustedClickFixPatterns.contains(where: { $0.caseInsensitiveCompare(trimmed) == .orderedSame }) {
+            updateSettings { $0.trustedClickFixPatterns.append(trimmed) }
+            showBanner("ClickFix 신뢰 패턴 추가: \(trimmed)")
+        }
+    }
+
+    public func removeTrustedClickFixPattern(_ pattern: String) {
+        updateSettings { $0.trustedClickFixPatterns.removeAll { $0 == pattern } }
+        showBanner("ClickFix 신뢰 패턴 삭제: \(pattern)")
+    }
+
+    public func exportSettingsJSON() -> Data? {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        return try? encoder.encode(settings)
+    }
+
+    @discardableResult
+    public func importSettingsJSON(_ data: Data) -> (Bool, String) {
+        do {
+            let decoded = try JSONDecoder().decode(ShieldSettings.self, from: data)
+            updateSettings { current in
+                current = decoded
+            }
+            let msg = "보안 설정을 성공적으로 불러왔습니다 (신뢰 프로세스 \(decoded.trustedProcessNames.count)개 · 신뢰 IP \(decoded.trustedIPs.count)개 · 제외 폴더 \(decoded.excludedScanPaths.count)개)."
+            showBanner(msg)
+            return (true, msg)
+        } catch {
+            let msg = "설정 JSON 불러오기 실패: 유효한 MacShield 설정 파일이 아닙니다 (\(error.localizedDescription))."
+            showBanner(msg)
+            return (false, msg)
         }
     }
 }

@@ -7,9 +7,15 @@ struct AlertsLogView: View {
     @ObservedObject var uiState: DashboardUIState
 
     private var filteredAlerts: [SecurityAlert] {
-        coordinator.alerts.filter { alert in
+        let query = uiState.alertSearchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return coordinator.alerts.filter { alert in
             if uiState.unresolvedAlertsOnly && alert.isResolved { return false }
             if let cat = uiState.selectedAlertCategory, alert.category != cat { return false }
+            if let sev = uiState.selectedAlertSeverity, alert.severity != sev { return false }
+            if !query.isEmpty {
+                let hay = "\(alert.title) \(alert.details) \(alert.actionTaken ?? "") \(alert.category.rawValue)".lowercased()
+                if !hay.contains(query) { return false }
+            }
             return true
         }
     }
@@ -22,45 +28,61 @@ struct AlertsLogView: View {
                     subtitle: "실시간 탐지 내역, 자동 대응 결과 및 사용자 확인 대기 항목을 확인하고 리포트로 내보낼 수 있습니다.",
                     icon: "bell.badge.fill"
                 ) {
-                    HStack(spacing: 10) {
-                        Picker("카테고리", selection: $uiState.selectedAlertCategory) {
-                            Text("전체").tag(AlertCategory?.none)
-                            ForEach(AlertCategory.allCases, id: \.self) { cat in
-                                Text(cat.rawValue).tag(AlertCategory?.some(cat))
+                    VStack(spacing: 8) {
+                        HStack(spacing: 10) {
+                            Picker("카테고리", selection: $uiState.selectedAlertCategory) {
+                                Text("전체").tag(AlertCategory?.none)
+                                ForEach(AlertCategory.allCases, id: \.self) { cat in
+                                    Text(cat.rawValue).tag(AlertCategory?.some(cat))
+                                }
                             }
+                            .pickerStyle(.segmented)
+                            .frame(maxWidth: 420)
+
+                            Toggle("미해결만", isOn: $uiState.unresolvedAlertsOnly)
+                                .toggleStyle(.switch)
+
+                            Spacer()
+
+                            Button {
+                                uiState.openReportSheet(kind: .falsePositive)
+                            } label: {
+                                Label("GitHub 오탐·위협 제보", systemImage: "paperplane.fill")
+                            }
+                            .buttonStyle(.borderedProminent)
+
+                            Button {
+                                exportReport()
+                            } label: {
+                                Label("리포트 저장", systemImage: "square.and.arrow.up")
+                            }
+                            .buttonStyle(.bordered)
+
+                            Button("모두 확인 처리") {
+                                coordinator.resolveAllAlerts()
+                            }
+                            .buttonStyle(.bordered)
+                            .disabled(coordinator.unresolvedAlerts.isEmpty)
+
+                            Button("해결 항목 정리") {
+                                coordinator.clearResolvedAlerts()
+                            }
+                            .buttonStyle(.bordered)
                         }
-                        .pickerStyle(.segmented)
-                        .frame(maxWidth: 420)
 
-                        Toggle("미해결만", isOn: $uiState.unresolvedAlertsOnly)
-                            .toggleStyle(.switch)
+                        HStack(spacing: 10) {
+                            TextField("알림 제목, 경로, IP, 프로세스 키워드 검색...", text: $uiState.alertSearchText)
+                                .textFieldStyle(.roundedBorder)
 
-                        Spacer()
-
-                        Button {
-                            uiState.openReportSheet(kind: .falsePositive)
-                        } label: {
-                            Label("GitHub 오탐·위협 제보", systemImage: "paperplane.fill")
+                            Picker("심각도", selection: $uiState.selectedAlertSeverity) {
+                                Text("모든 심각도").tag(ThreatSeverity?.none)
+                                Text("치명적").tag(ThreatSeverity?.some(.critical))
+                                Text("높음").tag(ThreatSeverity?.some(.high))
+                                Text("보통").tag(ThreatSeverity?.some(.medium))
+                                Text("낮음").tag(ThreatSeverity?.some(.low))
+                            }
+                            .frame(width: 140)
                         }
-                        .buttonStyle(.borderedProminent)
-
-                        Button {
-                            exportReport()
-                        } label: {
-                            Label("리포트 저장", systemImage: "square.and.arrow.up")
-                        }
-                        .buttonStyle(.bordered)
-
-                        Button("모두 확인 처리") {
-                            coordinator.resolveAllAlerts()
-                        }
-                        .buttonStyle(.bordered)
-                        .disabled(coordinator.unresolvedAlerts.isEmpty)
-
-                        Button("해결 항목 정리") {
-                            coordinator.clearResolvedAlerts()
-                        }
-                        .buttonStyle(.bordered)
                     }
 
                     if filteredAlerts.isEmpty {
@@ -443,6 +465,30 @@ struct SettingsView: View {
                             get: { coordinator.settings.clipboardGuardEnabled },
                             set: { val in coordinator.updateSettings { $0.clipboardGuardEnabled = val } }
                         ))
+                        Toggle("랜섬웨어 카나리 실시간 감시 (미끼 파일 변조·암호화 즉시 탐지)", isOn: Binding(
+                            get: { coordinator.settings.ransomwareCanaryEnabled },
+                            set: { val in coordinator.updateSettings { $0.ransomwareCanaryEnabled = val } }
+                        ))
+                        if coordinator.settings.ransomwareCanaryEnabled {
+                            HStack(spacing: 10) {
+                                Image(systemName: coordinator.canaryStatus.isActive ? "checkmark.shield.fill" : "shield.slash")
+                                    .foregroundStyle(coordinator.canaryStatus.isActive ? .green : .secondary)
+                                Text(coordinator.canaryStatus.isActive
+                                    ? "카나리 활성 · 미끼 파일 \(coordinator.canaryStatus.fileCount)개 커널 VNODE 감시 중 (\(coordinator.canaryStatus.monitoredDirectory))"
+                                    : "카나리 대기 중")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                Spacer()
+                                Button("무결성 점검") {
+                                    coordinator.verifyAndRearmCanary()
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                            }
+                            .padding(.leading, 22)
+                        }
                         Toggle("위협 인텔리전스 피드(악성 IP·해시) 자동 동기화", isOn: Binding(
                             get: { coordinator.settings.autoSyncThreatIntel },
                             set: { val in coordinator.updateSettings { $0.autoSyncThreatIntel = val } }
@@ -580,6 +626,55 @@ struct SettingsView: View {
                             }
                         }
                     }
+
+                    Divider()
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("ClickFix / 설치 명령 신뢰 저장소·URL 허용 목록 (HTTPS 전용 · 6자 이상)")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        HStack(spacing: 8) {
+                            TextField("신뢰 저장소/경로 (예: wingcawol/macRemote-releases)", text: $uiState.newClickFixPattern)
+                                .textFieldStyle(.roundedBorder)
+                            Button("추가") {
+                                let val = uiState.newClickFixPattern.trimmingCharacters(in: .whitespacesAndNewlines)
+                                if !val.isEmpty {
+                                    coordinator.addTrustedClickFixPattern(val)
+                                    uiState.newClickFixPattern = ""
+                                }
+                            }
+                            .buttonStyle(.bordered)
+                        }
+                        if !coordinator.settings.trustedClickFixPatterns.isEmpty {
+                            FlowListRow(items: coordinator.settings.trustedClickFixPatterns) { pat in
+                                coordinator.removeTrustedClickFixPattern(pat)
+                            }
+                        }
+                    }
+                }
+
+                SectionCard(
+                    title: "보안 설정 백업 · 복원 (다중 Mac 동기화)",
+                    subtitle: "신뢰 목록, 스캔 제외 폴더, ClickFix 허용 패턴, 대응 모드 및 예약 검사 설정을 JSON 파일로 내보내 다른 Mac에 그대로 적용할 수 있습니다.",
+                    icon: "arrow.up.arrow.down.circle"
+                ) {
+                    HStack(spacing: 12) {
+                        Button {
+                            exportSettingsProfile()
+                        } label: {
+                            Label("설정 JSON 내보내기", systemImage: "square.and.arrow.up")
+                        }
+                        .buttonStyle(.borderedProminent)
+
+                        Button {
+                            importSettingsProfile()
+                        } label: {
+                            Label("설정 JSON 불러오기", systemImage: "square.and.arrow.down")
+                        }
+                        .buttonStyle(.bordered)
+
+                        Spacer()
+                    }
                 }
             }
             .padding(20)
@@ -594,6 +689,40 @@ struct SettingsView: View {
         panel.prompt = "제외 폴더로 추가"
         if panel.runModal() == .OK, let url = panel.url {
             coordinator.addExcludedScanPath(url.path)
+        }
+    }
+
+    private func exportSettingsProfile() {
+        guard let data = coordinator.exportSettingsJSON() else {
+            coordinator.showBanner("보안 설정을 JSON으로 직렬화하지 못했습니다.")
+            return
+        }
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "MacShield_Settings_Profile.json"
+        panel.canCreateDirectories = true
+        if panel.runModal() == .OK, let url = panel.url {
+            do {
+                try data.write(to: url, options: .atomic)
+                coordinator.showBanner("보안 설정 프로파일을 저장했습니다: \(url.lastPathComponent)")
+            } catch {
+                coordinator.showBanner("설정 저장 실패: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    private func importSettingsProfile() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+        panel.allowsMultipleSelection = false
+        panel.prompt = "설정 불러오기"
+        if panel.runModal() == .OK, let url = panel.url {
+            do {
+                let data = try Data(contentsOf: url)
+                _ = coordinator.importSettingsJSON(data)
+            } catch {
+                coordinator.showBanner("설정 파일 읽기 실패: \(error.localizedDescription)")
+            }
         }
     }
 }
